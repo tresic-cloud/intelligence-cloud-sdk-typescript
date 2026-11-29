@@ -20,10 +20,15 @@
 // Safety: one sign-in per client per run, never logout, users created with invite: false,
 // everything created is deactivated at the end, nothing secret or call content is printed.
 import { readFileSync } from "node:fs";
+import { inspect } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   AccountError,
+  AlertBrief,
+  ApiError,
+  CallBrief,
   Client,
+  TaskBrief,
   ConflictError,
   ConnectorError,
   ConnectorSpec,
@@ -323,6 +328,104 @@ describe.runIf(LIVE)("live: admin (test reseller)", () => {
   });
 });
 
+// ---- conversation layer on real data: never prints, logs or writes a value; failures carry a fixed label only
+const LONG_DIGITS = /\d{5,}/;
+const APP = "https://app.intelligence.cloud";
+const masked = (...vs: (string | null | undefined)[]) => vs.every((v) => v === null || v === undefined || !LONG_DIGITS.test(v));
+const briefOk = (b: CallBrief) => {
+  check(b instanceof CallBrief && b.id, "brief: a CallBrief with an id");
+  check(masked(b.callerNumber, b.calleeNumber, b.callerName, b.calleeName), "brief: no long digit run in names or numbers");
+  check(b.link === `${APP}/after-call-copilot/calls/${b.id}`, "brief: link is the id-only app address");
+  check(String(b).startsWith("CallBrief(id=") && (b.summary === null || !String(b).includes(b.summary)), "brief: prints id and time only");
+  check([...b.keyPoints, ...b.topics, ...b.alerts].every((x) => typeof x === "string"), "brief: key points, topics, alerts are strings");
+  check(b.tasks.every((t) => t instanceof TaskBrief), "brief: tasks are TaskBriefs");
+};
+const alertOk = (a: AlertBrief) => {
+  check(a instanceof AlertBrief && a.id, "alert: an AlertBrief with an id");
+  check(masked(a.callerNumber, a.calleeNumber, a.callerName, a.calleeName), "alert: no long digit run in names or numbers");
+  check(a.link === `${APP}/first-alert-copilot/alerts/${a.id}`, "alert: link is the id-only app address");
+  check([...a.alerts, ...a.topics].every((x) => typeof x === "string") && a.holder === null, "alert: strings, no holder");
+};
+const refuses = async (p: Promise<unknown>) => {
+  const r = await p.then(() => null, (e) => e);
+  return r instanceof InvalidRequestError;
+};
+
+/** Every conversation helper against the login's own data. Compares types, counts, masking and links only. */
+async function conversationLayerOnRealData(fl: Client): Promise<void> {
+  const conv = fl.conversations;
+  const now = Date.now();
+  const ago = (days: number) => new Date(now - days * 86_400_000);
+  const me = await conv.me();
+  const teams = await conv.teams();
+  check(me.userId && me.lines === null && teams.every((t) => t.locationId && t.name), "me and teams");
+
+  const briefs = await conv.calls({ since: ago(7), limit: 10 });
+  check(briefs.length <= 10, "calls: at most the limit");
+  for (const b of briefs) {
+    briefOk(b);
+    check(b.keyPoints.length === 0 && b.tasks.length === 0, "calls: list results carry the summary fields only");
+  }
+  if (!briefs.length) return; // no calls in the last 7 days for this login: nothing more to check
+  const whens = briefs.filter((b) => b.when).map((b) => b.when!.getTime());
+  check(whens.every((w, i) => i === 0 || whens[i - 1]! >= w), "calls: newest first");
+
+  const first = await conv.brief(briefs[0]!.id);
+  briefOk(first);
+  check(first.id === briefs[0]!.id, "brief: same id");
+  const ref = conv.reference(first);
+  check(ref.kind === "call" && ref.id === first.id && ref.link === first.link, "reference: call");
+  const transcript = await conv.transcript(first.id);
+  check(Array.isArray(transcript) && transcript.every((seg) => Object.keys(seg).every((k) => ["time", "speaker", "name", "text"].includes(k))), "transcript: segment keys");
+  const link = await conv.recordingLink(first.id);
+  check(link === null || (link.url!.startsWith("https://") && !String(link).includes(link.url!) && !inspect(link).includes(link.url!)), "recording link: https and hidden when printed");
+
+  // caller history needs a full number: read one with the lower-level helper and keep it in memory only
+  const raw = (await fl.intelligence.searchCalls({ dateFrom: ago(7), limit: 10 })).items;
+  const number = raw.map((c) => c.caller_number ?? "").find((n) => LONG_DIGITS.test(n));
+  if (number) {
+    const history = await conv.callerHistory(number, { limit: 3 });
+    check(history.length <= 3, "caller history: at most the limit");
+    for (const b of history) briefOk(b);
+  }
+
+  const alerts = await conv.alerts({ since: ago(14), limit: 10 });
+  check(alerts.length <= 10, "alerts: at most the limit");
+  for (const a of alerts) alertOk(a);
+  if (alerts.length) {
+    const one = await conv.alert(alerts[0]!.id);
+    check(one !== null && one.id === alerts[0]!.id, "alert by id");
+    alertOk(one!);
+    if (one!.call !== null) briefOk(one!.call);
+    const aref = conv.reference(one!);
+    check(aref.kind === "alert" && aref.id === one!.id && aref.link === one!.link, "reference: alert");
+  }
+  check(await refuses(conv.alerts({ status: "open" })), "alerts: status is refused"); // the API has no status filter
+
+  const tasks = await conv.openTasks();
+  check(tasks.length <= 200 && tasks.every((t) => t instanceof TaskBrief && t.id), "open tasks");
+
+  if (teams.length) {
+    const view = await conv.teamView(teams[0]!, { since: ago(2) });
+    check(view.team === teams[0]!.locationId && Object.values(view.counts).every((v) => Number.isInteger(v)), "team view: team and counts");
+    for (const b of view.briefs) briefOk(b);
+    for (const a of view.alerts) alertOk(a);
+  }
+
+  try {
+    const topics = await conv.topics({ since: ago(7) });
+    check(Object.values(topics.calls).every((v) => Number.isInteger(v)), "topics: counts");
+    check(topics.topics.every((t) => "name" in t && "callCount" in t), "topics: name and call count");
+  } catch (err) {
+    // the login has no Insights Hub access
+    check(err instanceof ApiError && (err.status === 403 || err.status === 404), "topics: ok or no access");
+  }
+
+  check(await refuses(conv.calls({ since: ago(40) })), "calls: window over 31 days refused");
+  check(await refuses(conv.calls({ limit: 201 })), "calls: limit 201 refused");
+  check(await refuses(conv.calls({ day: new Date(now), since: new Date(now) })), "calls: day with since refused");
+}
+
 describe.runIf(LIVE)("live: frontline (read only, shapes and counts)", () => {
   let fl: Client;
   beforeAll(() => {
@@ -345,6 +448,10 @@ describe.runIf(LIVE)("live: frontline (read only, shapes and counts)", () => {
       check(b.callerNumber === null || b.callerNumber.length <= 7, "masked to the last four digits");
       check(String(b).startsWith("CallBrief(id="), "prints id and time only");
     }
+  });
+
+  it("conversation layer on real data: every helper, types, counts, masking, links", async () => {
+    await conversationLayerOnRealData(fl);
   });
 
   it("calls: page, iterator, detail, transcript, recording link, phone search", async () => {
