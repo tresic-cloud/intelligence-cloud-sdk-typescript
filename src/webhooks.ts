@@ -90,7 +90,18 @@ const iso = (d: Date) => d.toISOString().replace(/\.000Z$/, "Z");
  * The published event schema is an open object (alert id, rule, location, call, time), so only the
  * alert id is required; the other fields are null when the delivery does not carry them.
  */
+const EVENT_BRAND = Symbol.for("intelligence-cloud.FirstAlertEvent");
+
+/** True for a FirstAlertEvent, also one made by the other build (ESM or CommonJS) of this package. */
+export function isFirstAlertEvent(v: unknown): v is FirstAlertEvent {
+  return v !== null && typeof v === "object" && (v as Record<symbol, unknown>)[EVENT_BRAND] === true;
+}
+
 export class FirstAlertEvent {
+  get [EVENT_BRAND](): boolean {
+    return true;
+  }
+
   readonly alertId: string;
   readonly rule: string | null;
   readonly locationId: string | null;

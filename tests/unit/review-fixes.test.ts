@@ -665,3 +665,119 @@ describe("names", () => {
 // keep the imports honest
 void TEAM;
 void (null as unknown as Customer);
+
+// ---------------------------------------------------------------------- review round 2
+
+describe("helpers run one at a time", () => {
+  it("parallel addBaseUser calls keep every line, with a failing call in the middle", async () => {
+    const { api, f, c, cust } = await (async () => {
+      const x = flaky();
+      return { ...x, cust: await x.c.accounts.createCustomer(spec()) };
+    })();
+    const t = cust.teams[0]!;
+    const m = await c.accounts.addBaseManager(cust, person(9), { teams: [t], line: "900", invite: false });
+    // the third call fails on its first write; the others must still finish
+    const calls = [1, 2, 3, 4].map((n) => c.accounts.addBaseUser(cust, person(n), { team: t, line: String(200 + n), invite: false }));
+    f.arm(14); // some write inside the run; whichever call it hits stops, the rest go on
+    const rs = await Promise.allSettled(calls);
+    expect(rs.filter((r) => r.status === "rejected").length).toBe(1);
+    // run the failed one again; now every line is present everywhere
+    for (const [i, r] of rs.entries()) {
+      if (r.status === "rejected") await c.accounts.addBaseUser(cust, person(i + 1), { team: t, line: String(201 + i), invite: false });
+    }
+    const all = ["201", "202", "203", "204"];
+    expect(sorted(api.faNumbers(t.locationId))).toEqual(all);
+    expect(sorted(api.ihNumbers(t.locationId))).toEqual(all);
+    expect(sorted(api.numbers(m.userId, t.connectorId!))).toEqual(all);
+  });
+
+  it("parallel calls all succeed and lose nothing", async () => {
+    const { api, c, cust } = await base();
+    const t = cust.teams[0]!;
+    const m = await c.accounts.addBaseManager(cust, person(9), { teams: [t], line: "900", invite: false });
+    const rs = await Promise.allSettled([1, 2, 3, 4].map((n) => c.accounts.addBaseUser(cust, person(n), { team: t, line: String(200 + n) })));
+    expect(rs.map((r) => r.status)).toEqual(["fulfilled", "fulfilled", "fulfilled", "fulfilled"]);
+    const all = ["201", "202", "203", "204"];
+    expect(sorted(api.faNumbers(t.locationId))).toEqual(all);
+    expect(sorted(api.ihNumbers(t.locationId))).toEqual(all);
+    expect(sorted(api.numbers(m.userId, t.connectorId!))).toEqual(all);
+  });
+
+  it("a rejected helper does not fail the next one", async () => {
+    const { c, cust } = await base();
+    const t = cust.teams[0]!;
+    const bad = c.accounts.addBaseUser(cust, person(1), { team: t, line: "" });
+    const good = c.accounts.addBaseUser(cust, person(2), { team: t, line: "202", invite: false });
+    await expect(bad).rejects.toBeInstanceOf(InvalidRequestError);
+    expect((await good).lines).toEqual(["202"]);
+  });
+});
+
+describe("user create without a usable body", () => {
+  it("finds the user by email and carries on", async () => {
+    const { api, c, cust } = await base();
+    const t = cust.teams[0]!;
+    api.on("POST", "/companies/{c}/users", (req, m) => {
+      const uid = id("40");
+      api.users.set(uid, { id: uid, company_id: m[1], email: req.body.email, role: req.body.role, status: "invited", location_ids: req.body.location_ids ?? [], products: new Map(), first_name: "A", last_name: "B", invited_at: null });
+      return { status: 201, text: "" };
+    });
+    const u = await c.accounts.addBaseUser(cust, person(1), { team: t, line: "201", invite: false });
+    expect(api.numbers(u.userId)).toEqual(["201"]);
+  });
+
+  it("raises AccountError when the user cannot be found", async () => {
+    const { api, c, cust } = await base();
+    api.on("POST", "/companies/{c}/users", () => ({ status: 201, text: "" }));
+    const e = await stop(c.accounts.addBaseUser(cust, person(1), { team: cust.teams[0]!, line: "201", invite: false }));
+    expect(e).toBeInstanceOf(AccountError);
+    expect(e.step).toBe("user");
+  });
+});
+
+describe("unsafe config keys and the build hazard", () => {
+  it("refuses __proto__, constructor and prototype at any depth", () => {
+    expect(() => new ConnectorSpec("netsapiens", JSON.parse('{"__proto__":{},"api_url":"u","domain":"d","api_key":"K"}'))).toThrow(InvalidRequestError);
+    expect(() => new ConnectorSpec("netsapiens", { a: { constructor: 1 } })).toThrow(InvalidRequestError);
+    expect(() => new ConnectorSpec("netsapiens", { a: [{ prototype: 1 }] })).toThrow(InvalidRequestError);
+    const cs = new ConnectorSpec("netsapiens", { api_url: "u", domain: "d", api_key: "K" });
+    expect(() => {
+      (cs.config as any).constructor = 1;
+    }).toThrow(InvalidRequestError);
+    expect(inspect(cs)).not.toContain("K'");
+  });
+
+  it("a look-alike carrying the brand is accepted as a ConnectorSpec, a plain object is not", async () => {
+    const api = new FakeApi();
+    const real = ConnectorSpec.netsapiens("https://pbx.example.com/ns-api/v2", "d.example", "k");
+    const lookAlike = { [Symbol.for("intelligence-cloud.ConnectorSpec")]: true, type: real.type, config: real.config, name: undefined, timeout: 600 };
+    const cust = await api.client().accounts.createCustomer(spec({ connector: lookAlike as unknown as ConnectorSpec, ssoDomain: null }));
+    expect(cust.teams[0]!.connectorStatus).toBe("active");
+    await expect(api.client().accounts.createCustomer(spec({ connector: { type: "netsapiens", config: {} } as never }))).rejects.toBeInstanceOf(InvalidRequestError);
+  });
+
+  it("reference accepts brand-carrying look-alikes of briefs and events", async () => {
+    const conv = new FakeApi({ role: "frontline_user" }).client().conversations;
+    expect(conv.reference({ [Symbol.for("intelligence-cloud.CallBrief")]: true, id: "c1" } as never)).toMatchObject({ kind: "call", id: "c1" });
+    expect(conv.reference({ [Symbol.for("intelligence-cloud.AlertBrief")]: true, id: "a1" } as never)).toMatchObject({ kind: "alert", id: "a1" });
+    expect(conv.reference({ [Symbol.for("intelligence-cloud.FirstAlertEvent")]: true, alertId: "a2" } as never)).toMatchObject({ kind: "alert", id: "a2" });
+  });
+});
+
+describe("a date-time without a zone is UTC", () => {
+  const original = process.env.TZ;
+  beforeAll(() => {
+    process.env.TZ = "America/New_York";
+    expect(new Date(2026, 6, 1).getTimezoneOffset()).toBe(240);
+  });
+  afterAll(() => {
+    if (original === undefined) delete process.env.TZ;
+    else process.env.TZ = original;
+  });
+  it("reads call_date without an offset as UTC", async () => {
+    const { a } = userApi();
+    a.callRows = [{ id: id(), call_date: "2026-11-02T16:41:07", caller_number: "+15555550142" }];
+    const b = (await a.client().conversations.calls())[0]!;
+    expect(b.when!.toISOString()).toBe("2026-11-02T16:41:07.000Z");
+  });
+});

@@ -11,7 +11,7 @@ import type { Client } from "./client.js";
 import type { Page } from "./core.js";
 import { InvalidRequestError, WrongLoginError } from "./errors.js";
 import { RecordingLink } from "./intelligence.js";
-import { FirstAlertEvent, parseFirstAlertEvent } from "./webhooks.js";
+import { FirstAlertEvent, isFirstAlertEvent, parseFirstAlertEvent } from "./webhooks.js";
 import { isUuid } from "./util.js";
 
 export const MAX_WINDOW_DAYS = 31;
@@ -26,6 +26,10 @@ type Rec = Record<string, any>;
 
 /** A moment: a Date, or an RFC 3339 date-time string with a time zone offset. */
 export type When = Date | string;
+
+const CALL_BRAND = Symbol.for("intelligence-cloud.CallBrief");
+const ALERT_BRAND = Symbol.for("intelligence-cloud.AlertBrief");
+const brand = (v: unknown, b: symbol) => v !== null && typeof v === "object" && (v as Record<symbol, unknown>)[b] === true;
 
 const iso = (d: Date | null) => (d ? d.toISOString().replace(/\.000Z$/, "Z") : null);
 
@@ -49,7 +53,8 @@ export function maskName(name: string | null | undefined): string | null | undef
 
 function parseTime(value: unknown): Date | null {
   if (typeof value !== "string" || !value) return null;
-  const d = new Date(value);
+  // a date-time without a zone is UTC, not local time
+  const d = new Date(/T\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(value) ? value + "Z" : value);
   return Number.isNaN(d.getTime()) ? null : d;
 }
 
@@ -146,6 +151,9 @@ export class CallBrief {
   constructor(f: Partial<CallBrief> = {}) {
     Object.assign(this, f);
   }
+  get [CALL_BRAND](): boolean {
+    return true;
+  }
   toString(): string {
     return `CallBrief(id='${this.id}', when='${iso(this.when)}')`;
   }
@@ -178,6 +186,9 @@ export class AlertBrief {
 
   constructor(f: Partial<AlertBrief> = {}) {
     Object.assign(this, f);
+  }
+  get [ALERT_BRAND](): boolean {
+    return true;
   }
   toString(): string {
     return `AlertBrief(id='${this.id}', when='${iso(this.when)}')`;
@@ -592,9 +603,9 @@ export class Conversations {
   reference(callOrAlert: CallBrief | AlertBrief | FirstAlertEvent | string): Reference {
     let kind: "call" | "alert";
     let id: string;
-    if (callOrAlert instanceof CallBrief) [kind, id] = ["call", callOrAlert.id];
-    else if (callOrAlert instanceof AlertBrief) [kind, id] = ["alert", callOrAlert.id];
-    else if (callOrAlert instanceof FirstAlertEvent) [kind, id] = ["alert", callOrAlert.alertId];
+    if (brand(callOrAlert, CALL_BRAND)) [kind, id] = ["call", (callOrAlert as CallBrief).id];
+    else if (brand(callOrAlert, ALERT_BRAND)) [kind, id] = ["alert", (callOrAlert as AlertBrief).id];
+    else if (isFirstAlertEvent(callOrAlert)) [kind, id] = ["alert", (callOrAlert as FirstAlertEvent).alertId];
     else if (typeof callOrAlert === "string" && callOrAlert.trim()) [kind, id] = ["call", callOrAlert.trim()];
     else throw new InvalidRequestError("reference: a CallBrief, an AlertBrief, a FirstAlertEvent or a call id");
     return { kind, id, link: this.link(kind, id) };

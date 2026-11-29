@@ -423,22 +423,21 @@ describe("people", () => {
     invariants(api);
   });
 
-  it("activateAlerts needs a manager in each group", async () => {
+  it("activateAlerts does not need a manager", async () => {
     await created();
     const team = customer.teams[0]!;
-    let out = await client.accounts.activateAlerts(customer);
-    expect(out.switchedOn).toEqual([]);
-    expect(out.skipped[0]!.missing).toEqual(ALERT_GROUPS);
+    let out = await client.accounts.activateAlerts(customer); // a team with no manager: alerts go on, and it is reported
+    expect(out.switchedOn.length).toBe(3);
+    expect(out.noManager[0]!.missing).toEqual(ALERT_GROUPS);
+    expect([...api.rules.values()].every((r) => r.enabled)).toBe(true);
     const mgr = await client.accounts.addBaseManager(customer, person(2), { teams: [team], invite: false });
     const upset = api.groups.get(team.groups.upsetCustomers!);
     upset.members = upset.members.filter((m: string) => m !== mgr.userId);
     out = await client.accounts.activateAlerts(customer);
-    expect(out.skipped[0]!.missing).toEqual(["Upset Customers"]);
+    expect(out.switchedOn).toEqual([]);
+    expect(out.noManager[0]!.missing).toEqual(["Upset Customers"]);
     upset.members.push(mgr.userId);
-    out = await client.accounts.activateAlerts(customer);
-    expect(out.switchedOn.length).toBe(3);
-    expect(out.skipped).toEqual([]);
-    expect([...api.rules.values()].every((r) => r.enabled)).toBe(true);
+    expect(await client.accounts.activateAlerts(customer)).toEqual({ switchedOn: [], noManager: [] });
     const start = api.calls.length;
     expect((await client.accounts.activateAlerts(customer)).switchedOn).toEqual([]);
     expect(api.writes(start)).toEqual([]);
@@ -663,7 +662,7 @@ describe("acceptance", () => {
     // activate
     const act = await acc.activateAlerts(cust);
     expect(act.switchedOn.length).toBe(6);
-    expect(act.skipped).toEqual([]);
+    expect(act.noManager).toEqual([]);
     expect([...api.rules.values()].every((r) => r.enabled)).toBe(true);
     // report
     const rep = await acc.licenseReport(cust);

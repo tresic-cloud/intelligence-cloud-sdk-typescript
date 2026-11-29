@@ -42,6 +42,24 @@ export function plainConfig<T = Record<string, unknown>>(value: unknown): T {
 }
 
 const guarded = new WeakSet<object>();
+const BRAND = Symbol.for("intelligence-cloud.ConnectorSpec");
+
+/** True for a ConnectorSpec, also one made by the other build (ESM or CommonJS) of this package. */
+export function isConnectorSpec(v: unknown): v is ConnectorSpec {
+  return v !== null && typeof v === "object" && (v as Record<symbol, unknown>)[BRAND] === true;
+}
+
+const UNSAFE_KEYS = ["__proto__", "constructor", "prototype"];
+
+function assertSafeKeys(value: unknown): void {
+  if (Array.isArray(value)) value.forEach(assertSafeKeys);
+  else if (value !== null && typeof value === "object") {
+    for (const k of Object.keys(value)) {
+      if (UNSAFE_KEYS.includes(k)) throw new InvalidRequestError(`ConnectorSpec.config: "${k}" is not allowed as a setting name`);
+      assertSafeKeys((value as Record<string, unknown>)[k]);
+    }
+  }
+}
 
 function hide(target: object, show: () => unknown): void {
   const text = () => JSON.stringify(show());
@@ -62,11 +80,13 @@ export function guardConfig<T>(value: T): T {
   if (value === null || typeof value !== "object") return value;
   if (guarded.has(value as object)) return value;
   if (!Array.isArray(value) && !isPlainObject(value)) return value;
-  const target: any = Array.isArray(value) ? [] : {};
+  assertSafeKeys(value);
+  const target: any = Array.isArray(value) ? [] : Object.create(null);
   for (const k of Object.keys(value as object)) target[k] = guardConfig((value as any)[k]);
   hide(target, () => maskedConfig(target));
   const proxy = new Proxy(target, {
     set(t, k, v) {
+      if (typeof k === "string" && UNSAFE_KEYS.includes(k)) throw new InvalidRequestError(`ConnectorSpec.config: "${k}" is not allowed as a setting name`);
       t[k] = typeof k === "string" ? guardConfig(v) : v;
       return true;
     },
@@ -116,6 +136,10 @@ export class ConnectorSpec {
     options: { name?: string; timeout?: number } = {},
   ): ConnectorSpec {
     return new ConnectorSpec("netsapiens", { api_url: apiUrl, domain, api_key: apiKey }, options);
+  }
+
+  get [BRAND](): boolean {
+    return true;
   }
 
   toJSON(): unknown {

@@ -32,7 +32,7 @@ import {
   WrongLoginError,
 } from "./errors.js";
 import { makeConnectors } from "./generated/resources.js";
-import { ConnectorSpec, isSecretName, plainConfig } from "./secrets.js";
+import { ConnectorSpec, isConnectorSpec, isSecretName, plainConfig } from "./secrets.js";
 import { isUuid, mergeMappings } from "./util.js";
 
 export { ConnectorSpec } from "./secrets.js";
@@ -203,7 +203,7 @@ export interface Member {
 
 export interface ActivateResult {
   switchedOn: string[];
-  skipped: { locationId: string; team: string; missing: string[] }[];
+  noManager: { locationId: string; team: string; missing: string[] }[];
 }
 
 export interface RemoveResult {
@@ -480,8 +480,31 @@ export class Accounts {
   private connectorTypes: string[] | null = null;
   private readonly rawConnectors: ReturnType<typeof makeConnectors>;
 
+  private tail: Promise<unknown> = Promise.resolve();
+
   constructor(private readonly c: Client) {
     this.rawConnectors = makeConnectors(c.core);
+    // Every helper that writes runs one at a time: lists are read, merged and written back, so two
+    // helpers at once would lose each other's lines. A failed helper does not fail the next one.
+    const writers = [
+      "createCustomer", "addTeam", "setAlerts", "setConnector", "activateAlerts", "addBaseUser", "addBaseManager",
+      "addIntegrationUser", "changeLicense", "moveUser", "changeLine", "removeUser", "sendInvitations", "syncLines",
+      "offboardCustomer",
+    ];
+    for (const name of writers) {
+      const original = (this as any)[name].bind(this) as (...a: unknown[]) => Promise<unknown>;
+      (this as any)[name] = (...args: unknown[]) => {
+        const run = this.tail.then(
+          () => original(...args),
+          () => original(...args),
+        );
+        this.tail = run.then(
+          () => undefined,
+          () => undefined,
+        );
+        return run;
+      };
+    }
   }
 
   // ------------------------------------------------------------------ plumbing
@@ -540,7 +563,7 @@ export class Accounts {
       if (required) throw new InvalidRequestError("A connector is required: pass a ConnectorSpec");
       return;
     }
-    if (!(cs instanceof ConnectorSpec)) throw new InvalidRequestError("connector must be a ConnectorSpec");
+    if (!isConnectorSpec(cs)) throw new InvalidRequestError("connector must be a ConnectorSpec");
     if (this.connectorTypes === null) {
       this.connectorTypes = rowsOf(await this.c.connectors.listConnectorTypes())
         .map((r) => r?.key)
@@ -1110,13 +1133,13 @@ export class Accounts {
   }
 
   /**
-   * Switch the rules on for teams that have at least one Base Manager in each alert group. Teams that
-   * do not are skipped and reported.
+   * Switch the rules on for every team. A team does not need a manager: its alerts then show in the app
+   * only, and the team is listed under `noManager` with the alert groups that have none.
    */
   async activateAlerts(customer: CustomerArg, options: { team?: TeamArg | null } = {}): Promise<ActivateResult> {
     await this.requireAdmin();
     const cust = await this.resolve(customer);
-    const out: ActivateResult = { switchedOn: [], skipped: [] };
+    const out: ActivateResult = { switchedOn: [], noManager: [] };
     const people = await this.index(cust);
     const managers = new Set([...people.values()].filter((p) => p.license === "base_manager").map((p) => p.id));
     const run = this.run(out);
@@ -1133,10 +1156,7 @@ export class Accounts {
           }
           if (![...members].some((m) => managers.has(m))) missing.push(TEAM_GROUPS[f]);
         }
-        if (missing.length) {
-          out.skipped.push({ locationId: t.locationId, team: t.name, missing });
-          continue;
-        }
+        if (missing.length) out.noManager.push({ locationId: t.locationId, team: t.name, missing });
         for (const key of RULE_FIELDS) {
           const rid = t.rules[key];
           if (!rid) continue;
@@ -1381,7 +1401,13 @@ export class Accounts {
         auth_method: person.authMethod ?? "password",
       };
       if (person.phoneNumber) body.phone_number = person.phoneNumber;
-      const row = unwrap(await users.createCompanyUser(cust.companyId, body as any)) ?? {};
+      let row: Rec = unwrap(await users.createCompanyUser(cust.companyId, body as any)) ?? {};
+      if (!row || typeof row !== "object" || !row.id) {
+        // the create answered without a usable body: the user may exist, so find them
+        const again = await users.findUserByEmail(cust.companyId, person.email);
+        if (!again?.id) throw new InvalidRequestError("The user was not found after it was created");
+        row = { ...again };
+      }
       row.status ??= "invited";
       return [row.id, true, row];
     }
