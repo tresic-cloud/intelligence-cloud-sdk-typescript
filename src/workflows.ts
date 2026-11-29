@@ -607,13 +607,13 @@ export class Workflows {
     };
     partial.rules = rules;
 
-    // 7. Insights Hub: group access, every call at the location
+    // 7. Insights Hub: group access; only the listed lines are covered ("monitor all numbers" stays off)
     await step("insights_hub", partial, async () => {
       const setup = (await c.insightsHub.getInsightsHubSetup(locationId)).data?.attributes;
       if (!(setup?.group_access ?? []).includes(ihAccess)) await c.insightsHub.addGroups(locationId, [ihAccess]);
       const cfg = (await c.insightsHub.getInsightsHubConfig(locationId)).data?.attributes;
-      if (cfg?.monitor_all_numbers !== true) {
-        await c.insightsHub.updateInsightsHubConfig(locationId, { monitor_all_numbers: true });
+      if (cfg?.monitor_all_numbers === true) {
+        await c.insightsHub.updateInsightsHubConfig(locationId, { monitor_all_numbers: false });
       }
     });
 

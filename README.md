@@ -1,6 +1,6 @@
 # Intelligence Cloud SDK for TypeScript
 
-`@intelligence-cloud/sdk` 0.1.0. The partner API for Node.js 20+ and Next.js server code (route handlers, server actions).
+`@intelligence-cloud/sdk` 0.1.1. The partner API for Node.js 20+ and Next.js server code (route handlers, server actions).
 
 - **Customer lifecycle** (admin credentials): companies, locations, users, products, connectors, First Alert rules, Insights Hub, plus the Base Intelligence Seat workflows.
 - **Conversation intelligence** (frontline credentials): calls, transcripts, recording links, alerts, tasks, insights, and the After Call webhook.
@@ -17,11 +17,11 @@ npm install @intelligence-cloud/sdk
 
 The package holds only the compiled SDK and pulls in no dependencies.
 
-Alternative, from the source download: it includes a packed build, `intelligence-cloud-sdk-0.1.0.tgz`.
+Alternative, from the source download: it includes a packed build, `intelligence-cloud-sdk-0.1.1.tgz`.
 
 ```bash
 unzip typescript.zip -d vendor-src          # creates vendor-src/typescript
-npm install ./vendor-src/typescript/intelligence-cloud-sdk-0.1.0.tgz    # from your project
+npm install ./vendor-src/typescript/intelligence-cloud-sdk-0.1.1.tgz    # from your project
 ```
 
 ```ts

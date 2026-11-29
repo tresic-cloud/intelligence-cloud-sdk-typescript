@@ -19,7 +19,7 @@ import { project, projectKeepingUnknown, RECORDING_FIELDS } from "./projection.j
 import { MemoryTokenStore, type TokenStore, type Tokens } from "./tokens.js";
 
 export const DEFAULT_BASE_URL = "https://app.intelligence.cloud/api/v1";
-export const SDK_VERSION = "0.1.0";
+export const SDK_VERSION = "0.1.1";
 
 // ---------------------------------------------------------------- typing helpers
 type Camel<S extends string> = S extends `${infer A}_${infer B}` ? `${A}${Capitalize<Camel<B>>}` : S;
@@ -107,7 +107,7 @@ export interface ClientOptions {
    * alerts, tasks, insights) are always reduced to the documented fields.
    */
   keepUnknownFields?: boolean;
-  /** Sent as `User-Agent`. Default `intelligence-cloud-sdk-typescript/0.1.0`. */
+  /** Sent as `User-Agent`. Default `intelligence-cloud-sdk-typescript/0.1.1`. */
   userAgent?: string;
   /** A `fetch` implementation. Default: the global `fetch` (Node 20+, Next.js). Keep certificate verification on in any client you pass. */
   fetch?: typeof fetch;
