@@ -1,6 +1,6 @@
 {
   "name": "@intelligence-cloud/sdk",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "TypeScript SDK for the Intelligence Cloud partner API: customer lifecycle and conversation intelligence.",
   "license": "SEE LICENSE IN LICENSE",
   "homepage": "https://docs.intelligence.cloud",

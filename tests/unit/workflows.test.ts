@@ -54,10 +54,19 @@ describe("provisionSeatCustomer", () => {
     const posts = api2.calls.filter((x) => x.method === "POST" && x.path.endsWith("/first-alert/rules"));
     expect(posts.every((x) => x.body.enabled === false)).toBe(true);
     expect(api2.ihSetup.get(res.locationId).group_access).toEqual([res.groups.insightsHubAccess]);
-    expect(api2.ihConfig.get(res.locationId)).toBe(true);
+    expect(api2.ihConfig.get(res.locationId) ?? false).toBe(false); // "monitor all numbers" stays off
     const order = api2.seq().map((s) => s.replace(/[0-9a-f-]{36}/g, ":id"));
     expect(order.indexOf("POST /resellers/:id/companies")).toBeLessThan(order.indexOf("PATCH /companies/:id"));
     expect(order.indexOf("POST /companies/:id/locations")).toBeLessThan(order.indexOf("POST /locations/:id/user-groups"));
+  });
+
+  it("switches monitor-all off on a re-run", async () => {
+    const api = new FakeApi();
+    const c = api.client();
+    const a = await c.provisionSeatCustomer(spec);
+    api.ihConfig.set(a.locationId, true); // as a 0.1.0 run left it
+    await c.workflows.provisionSeatCustomer(spec);
+    expect(api.ihConfig.get(a.locationId)).toBe(false);
   });
 
   it("is idempotent: a re-run creates nothing", async () => {
