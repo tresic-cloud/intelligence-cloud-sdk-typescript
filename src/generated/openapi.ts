@@ -842,7 +842,7 @@ export interface paths {
          * Create a connector
          * @description Returns **202** with `status: connecting`. The platform then checks the key and subscribes
          *     to call records in the background. Check `GET /locations/{locationId}/connectors/{connectorId}`
-         *     every 10 seconds, for up to 10 minutes, until `status` is `active` (calls flow) or `error` (read `state_reason` and `status_message`).
+         *     every 10 seconds, for up to 10 minutes, until `status` is `active` or `connected` (running: calls flow) or `error` (read `state_reason` and `status_message`).
          *
          *     - `api_url` is the full API root ending in `/ns-api/v2`.
          *     - The key must be read/write; a read-only key ends in `error` / `invalid_permissions`.
@@ -979,10 +979,11 @@ export interface paths {
          * @description Create rules with `enabled: false` and enable them once numbers and recipients are set.
          *     `name` is unique within the location (409). Not idempotent.
          *
-         *     The Base Intelligence Seat uses two rules routed to the managers' group:
-         *     - **Upset Customer**: `sentiment` `lt` −40, priority `high`.
-         *     - **Customer Threat**: `sentiment` `lt` −20 AND `keyword_match` on the customer-threat phrases, `match_logic: all`, priority `critical`.
-         *       The phrases are provided and maintained by Tresic; ask your Tresic contact for the current list.
+         *     Every team starts with three default rules, each routed to its own group of the team's managers:
+         *     - **Customer Threat**: `sentiment` `lt` −20 AND `keyword_match` on the customer-threat phrases, `match_logic: all`, priority `high`.
+         *     - **Upset Customer**: `sentiment` `lt` −20 AND `keyword_match` on the upset-customer phrases, `match_logic: all`, priority `medium`.
+         *     - **Low Sentiment**: `sentiment` `lt` −40, priority `low`.
+         *       The phrases are provided and maintained by Tresic; ask your Tresic contact for the current lists.
          *
          */
         post: operations["createAlertRule"];
@@ -1214,7 +1215,7 @@ export interface paths {
         head?: never;
         /**
          * Set Insights Hub coverage
-         * @description `monitor_all_numbers: true` lets Insights Hub users at the location see every call there.
+         * @description Keep `monitor_all_numbers` false. Insights Hub then covers only the lines listed in the location's Insights Hub setup (saveInsightsHubSetup). Turning it on would cover every line at the location, including calls the customer never asked to have analysed.
          */
         patch: operations["updateInsightsHubConfig"];
         trace?: never;
@@ -1454,7 +1455,7 @@ export interface paths {
         /**
          * List a location's users with products and groups
          * @description Rows include `enabled_products[]` and `groups[]` (names), so one call per location gives a
-         *     full seat view. Returns 422 on an inactive location.
+         *     full license view. Returns 422 on an inactive location.
          *
          */
         get: operations["listLocationUsers"];
@@ -2423,12 +2424,13 @@ export interface components {
             }[];
         };
         /**
-         * @description `connecting` → `active` (calls flow) or `error`. Deactivate: `deactivating` → `inactive`.
+         * @description `connecting` → running or `error`. A running connector reports `active` or `connected`: treat
+         *     both as running (calls flow). Deactivate: `deactivating` → `inactive`.
          *     Reactivate: back to `connecting`.
          *
          * @enum {string}
          */
-        ConnectorStatus: "connecting" | "active" | "error" | "deactivating" | "inactive";
+        ConnectorStatus: "connecting" | "active" | "connected" | "error" | "deactivating" | "inactive";
         NetSapiensConfigInput: {
             /**
              * Format: uri
@@ -5650,8 +5652,8 @@ export interface operations {
                      *           "id": "6f1c2e8a-3b4d-4c9e-a7f2-1d5e8b9c0a31",
                      *           "location_id": "0193b6c2-6b29-7a51-b0e4-1c8f3d5e7a02",
                      *           "name": "Upset Customer",
-                     *           "priority": "high",
-                     *           "match_logic": "any",
+                     *           "priority": "medium",
+                     *           "match_logic": "all",
                      *           "enabled": false,
                      *           "is_default": false,
                      *           "triggers": [
@@ -5660,7 +5662,18 @@ export interface operations {
                      *               "trigger_type": "sentiment",
                      *               "config": {
                      *                 "operator": "lt",
-                     *                 "threshold": -40
+                     *                 "threshold": -20
+                     *               }
+                     *             },
+                     *             {
+                     *               "id": "9a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5e",
+                     *               "trigger_type": "keyword_match",
+                     *               "config": {
+                     *                 "match_logic": "any",
+                     *                 "keywords": [
+                     *                   "<phrase supplied by your Tresic contact>",
+                     *                   "<phrase supplied by your Tresic contact>"
+                     *                 ]
                      *               }
                      *             }
                      *           ],
@@ -6229,7 +6242,7 @@ export interface operations {
         requestBody: {
             content: {
                 /** @example {
-                 *       "monitor_all_numbers": true
+                 *       "monitor_all_numbers": false
                  *     } */
                 "application/json": {
                     monitor_all_numbers: boolean;
