@@ -1,5 +1,46 @@
 # Changelog
 
+## 0.2.0 (2026-11-29)
+
+Two new layers. `client.accounts` replaces `client.workflows`; `client.conversations` is new. Every generated resource method and every `client.intelligence` helper keeps its name and behaviour. The TypeScript SDK now matches the Python reference.
+
+- **Account layer, `client.accounts`** (administrator login): create and maintain a customer on Base User and Base Manager licenses. A customer is a company with teams and a `<Company> - Management` location. Each team gets its own connector, five groups (Customer Threats, Upset Customers, Low Sentiment Calls, Insights Hub Access, Insights Hub Weekly Reports) and three alerts (Customer Threat, Upset Customer, Low Sentiment), each routed to its group. Management gets its own connector, which captures the managers' own lines, and the weekly reports group; it has no alerts. Helpers: `createCustomer`, `getCustomer`, `addTeam`, `setAlerts`, `setConnector`, `addBaseUser`, `addBaseManager`, `addIntegrationUser`, `changeLicense`, `moveUser`, `changeLine`, `removeUser`, `activateAlerts`, `sendInvitations`, `listMembers`, `licenseReport`, `syncLines`, `offboardCustomer`. Optional settings go in one options object as the last argument. Types are exported for every spec and result (`CustomerSpec`, `TeamSpec`, `ConnectorSpec`, `PersonSpec`, `AlertSetting`, `AlertSettings`, `Customer`, `Team`, `Member`, ...).
+- Every account helper finds what exists before it writes: a second run with the same input writes nothing. A helper that stops part-way throws `AccountError` with the step, the result so far and the cause (it replaces `WorkflowError`).
+- A customer can be created without the phrase lists: Low Sentiment and every group are created, `Customer.pending` lists the two phrase alerts, and `setAlerts` creates them when the lists arrive. `AlertSettings` sets the phrases and the sentiment level of each alert; leaving one out keeps what is there. Alerts are created switched off; `activateAlerts` switches them on for teams with a Base Manager in each alert group.
+- Alert email is off for every person the helpers create, managers included (0.1.x switched it on for managers). Insights Hub "monitor all numbers" stays off.
+- `new ConnectorSpec(type, config, { name, timeout })` takes any connector type the API accepts with that type's own settings; `ConnectorSpec.netsapiens(apiUrl, domain, apiKey)` is the shortcut for the documented one. Values whose names contain key, secret, token, password, passwd, pwd, credential or auth are hidden, at any depth, from `JSON.stringify`, `console.log` / `util.inspect` and `String()`, and never appear in an error message. `addTeam` requires a connector; `setConnector` attaches one to a customer created without it.
+- **Conversation layer, `client.conversations`** (the person's own login): `me`, `teams`, `calls`, `brief`, `transcript`, `recordingLink`, `callerHistory`, `openTasks`, `alerts`, `alert`, `teamView`, `topics`, `reference`, `parseFirstAlertEvent`. Caller numbers are masked to their last four digits, and digit runs of five or more inside names too, unless the client is created with `maskNumbers: false`. Windows are at most 31 days and lists at most 200 (`callerHistory` 50), checked before any request. "Today" is worked out per date in the local time zone. Printing a `CallBrief` or `AlertBrief` (`String()`, `console.log`) shows only its id and time. `RecordingLink` hides its URL the same way.
+- `CallBrief.link`, `AlertBrief.link` and `reference()` give the call or alert page in the app. `new Client({ appUrl })` sets the app address (https only; default `https://app.intelligence.cloud`).
+- A connector that does not become running stops `createCustomer`, `addTeam` and `setConnector` with `AccountError` (step `"connectors"`, cause `ConnectorTimeoutError` or `ConnectorError`) once everything else is built; run again to finish. A connector that reports `connected` counts as running, as `active` does; `connectors.createConnector`, `reactivateConnector` and `updateConnector` wait for either.
+- `addBaseUser`, `addBaseManager` and `addIntegrationUser` refuse a person already set up with another license; `changeLicense` converts. `changeLicense` and `moveUser` continue from where an earlier run stopped.
+- `parseFirstAlertEvent` and `FirstAlertEvent` parse the First Alert webhook, beside `parseAfterCallEvent`.
+- New errors: `AccountError`, `WrongLoginError` (an account helper with a user login, or a conversation helper with an administrator login) and `ConnectorTimeoutError` (a connector that did not settle in time used to be a `ConnectorError`). `InvalidRequestError` is the one name for input refused before sending; `FilterError` stays as an alias.
+- `ConnectorError` carries `connectorId`, `status`, `stateReason`, `statusMessage` and `connector`.
+- The generated types and operation table are regenerated from the current `openapi.yaml`.
+- Examples: `examples/node/create-customer.mjs` replaces the provisioning example; `examples/node/my-day.mjs` shows the conversation layer.
+
+Removed in 0.2.0, with no aliases:
+
+| 0.1.x | 0.2.0 |
+|---|---|
+| `client.workflows`, and the workflow shortcuts on the client | `client.accounts` |
+| the 0.1.x provisioning helper, its spec and result types | `createCustomer`, `CustomerSpec`, `Customer` |
+| `ConnectorSpec` as `{ apiUrl, domain, apiKey }` | `ConnectorSpec.netsapiens(apiUrl, domain, apiKey)`, or `new ConnectorSpec(type, config)` |
+| `threatPhrases` | `alerts` (`AlertSettings`: phrases and sentiment level per alert) |
+| the 0.1.x customer read-back helper | `getCustomer` |
+| `addFrontlineUser` | `addBaseUser` |
+| `addManager` | `addBaseManager` (own line now captured at Management; alert email now off) |
+| the 0.1.x alert activation helper | `activateAlerts` |
+| `changeUserExtension` | `changeLine` |
+| `listFrontlineUsers`, `listManagers`, `listIntegrationUsers` | `listMembers({ license })` |
+| `syncNumbers` | `syncLines` |
+| `WorkflowError` | `AccountError` |
+| the 0.1.x user result and spec types | `Member`, `PersonSpec`, `TeamSpec` |
+| `upsetCustomerRule`, `customerThreatRule`, `THREAT_PHRASES_MISSING`, `MANAGER_ALERTS_GROUP` and the other workflow constants | none; defaults are internal |
+| "Manager Alerts" group, two rules | Three groups and three rules per team |
+
+A customer built with 0.1.x is not converted automatically: `getCustomer` lists what its layout is missing in `Customer.pending`.
+
 ## 0.1.1 (2026-11-29)
 
 - Insights Hub "monitor all numbers" is never switched on. `provisionSeatCustomer` used to set `monitor_all_numbers` to true; it now leaves it off and switches it off where an earlier run switched it on. Insights Hub covers the lines listed for the location, which `addFrontlineUser` already adds. Re-run `provisionSeatCustomer` for customers set up with 0.1.0.
