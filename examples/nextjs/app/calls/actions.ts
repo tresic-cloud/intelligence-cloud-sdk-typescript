@@ -4,7 +4,7 @@
 // Must: this action and its page sit behind your own sign-in, and each viewer only sees the
 // locations they are entitled to. The integration user sees everything it is mapped to; the
 // portal must narrow it.
-import { FilterError } from "@intelligence-cloud/sdk";
+import { InvalidRequestError } from "@intelligence-cloud/sdk";
 import { ic } from "@/lib/ic";
 import { NotSignedInError, requireSignedIn } from "@/lib/auth";
 
@@ -51,7 +51,7 @@ export async function searchCallsAction(_prev: State, form: FormData): Promise<S
       })),
     };
   } catch (err) {
-    if (err instanceof FilterError) return { rows: [], total: 0, error: err.message };
+    if (err instanceof InvalidRequestError) return { rows: [], total: 0, error: err.message };
     return { rows: [], total: 0, error: "Search is unavailable right now." };
   }
 }

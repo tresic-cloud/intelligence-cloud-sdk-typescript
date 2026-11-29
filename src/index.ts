@@ -1,5 +1,6 @@
 export { Client } from "./client.js";
 export type { IntelligenceClientOptions, ConnectorWaitOptions, ProductKey, Connector } from "./client.js";
+export { RUNNING, DEFAULT_APP_URL } from "./client.js";
 export { Intelligence } from "./intelligence.js";
 export type {
   CallSearch,
@@ -21,9 +22,9 @@ export type {
   TopicCall,
   AlertsDashboard,
   InsightsDashboard,
-  RecordingLink,
   WebhookTestResult,
 } from "./intelligence.js";
+export { RecordingLink } from "./intelligence.js";
 export { DEFAULT_BASE_URL, SDK_VERSION, MAX_RETRY_AFTER_MS } from "./core.js";
 export type { ClientOptions, QueryOf, BodyOf, ResponseOf, ItemOf, Page } from "./core.js";
 export {
@@ -36,10 +37,13 @@ export {
   ConflictError,
   ValidationError,
   RateLimitError,
+  InvalidRequestError,
   FilterError,
   ConnectorError,
+  ConnectorTimeoutError,
   FrontlineRequiredError,
-  WorkflowError,
+  AccountError,
+  WrongLoginError,
   ExtensionMappingError,
   WebhookPayloadError,
   PayloadTooLargeError,
@@ -48,39 +52,43 @@ export {
 export type { ApiErrorExtra } from "./errors.js";
 export { MemoryTokenStore, FileTokenStore } from "./tokens.js";
 export type { Tokens, TokenStore } from "./tokens.js";
-export { parseAfterCallEvent, isUnknownEvent, MAX_EVENT_BYTES, Deduplicator, MemoryDedupStore } from "./webhooks.js";
+export { parseAfterCallEvent, parseFirstAlertEvent, FirstAlertEvent, isUnknownEvent, MAX_EVENT_BYTES, Deduplicator, MemoryDedupStore } from "./webhooks.js";
 export type { AfterCallSummaryEvent, UnknownEvent, DedupStore } from "./webhooks.js";
 export { ALWAYS_REMOVED_FIELDS } from "./projection.js";
-export {
-  Workflows,
-  upsetCustomerRule,
-  customerThreatRule,
-  THREAT_PHRASES_MISSING,
-  ALL_PRODUCTS,
-  MANAGER_ALERTS_GROUP,
-  INSIGHTS_HUB_ACCESS_GROUP,
-  UPSET_CUSTOMER_RULE,
-  CUSTOMER_THREAT_RULE,
-  INTEGRATION_DEPARTMENT,
-  companyNameConflictMessage,
-  isIntegration,
-  isManager,
-  isFrontline,
-} from "./workflows.js";
+export { Accounts, ConnectorSpec, PRODUCT_KEYS, LICENSES } from "./accounts.js";
 export type {
-  SeatCustomerSpec,
-  SeatCustomer,
-  ProvisionResult,
-  CustomerRef,
-  NewUser,
-  UserResult,
-  AddManagerOptions,
-  ChangeResult,
+  TeamSpec,
+  PersonSpec,
+  AlertSetting,
+  AlertSettings,
+  CustomerSpec,
+  TeamGroups,
+  TeamRules,
+  Team,
+  Customer,
+  Member,
+  License,
+  ActivateResult,
   RemoveResult,
-  OffboardResult,
-  UserKind,
-  SeatUser,
+  LicenseReport,
+  LineChange,
+  TeamLinePlan,
   SyncResult,
-} from "./workflows.js";
+  OffboardResult,
+  CustomerArg,
+  TeamArg,
+} from "./accounts.js";
+export {
+  Conversations,
+  CallBrief,
+  AlertBrief,
+  TaskBrief,
+  maskNumber,
+  maskName,
+  MAX_WINDOW_DAYS,
+  MAX_LIMIT,
+  MAX_HISTORY,
+} from "./conversations.js";
+export type { TeamRef, Me as ConversationMe, TeamView, TopicsView, Reference, When, TeamSelector } from "./conversations.js";
 export { digitsOnly, alertNumber, toRfc3339, MAX_LOCATION_IDS, MAX_NUMBERS } from "./filters.js";
 export type { components, operations } from "./generated/openapi.js";

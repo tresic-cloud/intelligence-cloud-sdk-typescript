@@ -2,6 +2,7 @@ import type { components } from "./generated/openapi.js";
 import { WEBHOOK_SHAPES } from "./generated/spec.js";
 import { PayloadTooLargeError, WebhookPayloadError } from "./errors.js";
 import { project } from "./projection.js";
+import { isUuid } from "./util.js";
 
 /** The After Call `end_of_call_summary` event, as documented. */
 export type AfterCallSummaryEvent = components["schemas"]["AfterCallSummaryEvent"];
@@ -76,6 +77,106 @@ export function parseAfterCallEvent(
   if (typeof o.location_id !== "string") throw new WebhookPayloadError("Event has no location_id.");
   const event = project<AfterCallSummaryEvent>(o, WEBHOOK_SHAPES.afterCallSummary);
   return { ...event, is_test: o.is_test === true };
+}
+
+const INSPECT = Symbol.for("nodejs.util.inspect.custom");
+
+const iso = (d: Date) => d.toISOString().replace(/\.000Z$/, "Z");
+
+/**
+ * A First Alert delivery. Take the alert id, answer 2xx, then read the alert with
+ * `client.conversations.alert(event.alertId)`. Printing it shows only the alert id and time.
+ *
+ * The published event schema is an open object (alert id, rule, location, call, time), so only the
+ * alert id is required; the other fields are null when the delivery does not carry them.
+ */
+export class FirstAlertEvent {
+  readonly alertId: string;
+  readonly rule: string | null;
+  readonly locationId: string | null;
+  readonly callId: string | null;
+  readonly timestamp: Date | null;
+  readonly isTest: boolean;
+  /** The body as received. */
+  declare readonly raw: Record<string, unknown>;
+
+  constructor(f: { alertId: string; rule?: string | null; locationId?: string | null; callId?: string | null; timestamp?: Date | null; isTest?: boolean; raw?: Record<string, unknown> }) {
+    this.alertId = f.alertId;
+    this.rule = f.rule ?? null;
+    this.locationId = f.locationId ?? null;
+    this.callId = f.callId ?? null;
+    this.timestamp = f.timestamp ?? null;
+    this.isTest = f.isTest ?? false;
+    Object.defineProperty(this, "raw", { value: f.raw ?? {}, enumerable: false });
+  }
+
+  toString(): string {
+    return `FirstAlertEvent(alertId='${this.alertId}', timestamp='${this.timestamp ? iso(this.timestamp) : null}')`;
+  }
+  toJSON(): unknown {
+    return { alertId: this.alertId, timestamp: this.timestamp ? iso(this.timestamp) : null };
+  }
+  [INSPECT](): string {
+    return this.toString();
+  }
+}
+
+function firstStr(...values: unknown[]): string | null {
+  for (const v of values) if (typeof v === "string" && v.trim()) return v.trim();
+  return null;
+}
+
+function lowerUuid(v: string | null): string | null {
+  return v !== null && isUuid(v) ? v.toLowerCase() : null;
+}
+
+/**
+ * Parse a First Alert webhook body into a `FirstAlertEvent`. Accepts the raw body (string or bytes)
+ * or an already-parsed object.
+ *
+ * Throws `PayloadTooLargeError` (answer 413) above `maxBytes` and `WebhookPayloadError` (answer 400)
+ * for a body that is not JSON or carries no alert id.
+ */
+export function parseFirstAlertEvent(
+  body: string | Uint8Array | ArrayBuffer | Record<string, unknown>,
+  options: { maxBytes?: number } = {},
+): FirstAlertEvent {
+  const maxBytes = options.maxBytes ?? MAX_EVENT_BYTES;
+  let obj: unknown = body;
+  if (typeof body === "string" || body instanceof Uint8Array || body instanceof ArrayBuffer) {
+    const size = typeof body === "string" ? new TextEncoder().encode(body).byteLength : body.byteLength;
+    if (size > maxBytes) throw new PayloadTooLargeError(`Body is larger than ${maxBytes} bytes.`);
+    const text = typeof body === "string" ? body : new TextDecoder().decode(body);
+    try {
+      obj = JSON.parse(text);
+    } catch {
+      throw new WebhookPayloadError("Body is not JSON.");
+    }
+  }
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) throw new WebhookPayloadError("Body is not a JSON object.");
+  const data = obj as Record<string, any>;
+  const sub = (k: string): Record<string, any> => (data[k] && typeof data[k] === "object" && !Array.isArray(data[k]) ? data[k] : {});
+  const alert = sub("alert");
+  const rule = sub("rule");
+  const call = sub("call");
+  const loc = sub("location");
+  const alertId = lowerUuid(firstStr(data.alert_id, alert.id, data.id));
+  if (alertId === null) throw new WebhookPayloadError("Event has no alert id.");
+  const stamp = firstStr(data.timestamp, data.fired_at, data.created_at, alert.created_at);
+  let when: Date | null = null;
+  if (stamp) {
+    const t = new Date(stamp);
+    when = Number.isNaN(t.getTime()) ? null : t;
+  }
+  return new FirstAlertEvent({
+    alertId,
+    rule: firstStr(data.rule_name, rule.name, typeof data.rule === "string" ? data.rule : null, data.alert_name, alert.rule_name, alert.name),
+    locationId: lowerUuid(firstStr(data.location_id, loc.id, alert.location_id)),
+    callId: lowerUuid(firstStr(data.call_id, call.id, alert.call_id)),
+    timestamp: when,
+    isTest: data.is_test === true,
+    raw: { ...data },
+  });
 }
 
 /** Storage for `Deduplicator`. Swap in a shared store (a database or cache) for multi-instance deployments. */

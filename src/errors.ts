@@ -97,24 +97,43 @@ export class RateLimitError extends ApiError {
   }
 }
 
-/** A filter or argument the API does not support. Raised before any request is sent. */
-export class FilterError extends IntelligenceCloudError {}
+/** A request the SDK refused before sending it: an unknown filter, a bad date, a window or limit that is too large, bad input to a helper. */
+export class InvalidRequestError extends IntelligenceCloudError {}
 
-/** The connector ended in `error` (or did not settle in time). */
+/** The old name of `InvalidRequestError`, kept as an alias. */
+export const FilterError = InvalidRequestError;
+export type FilterError = InvalidRequestError;
+
+/** The connector ended in `error`. `stateReason` says why (for example `invalid_permissions`). */
 export class ConnectorError extends IntelligenceCloudError {
+  readonly connectorId: string | null;
   readonly stateReason: string | null;
+  readonly statusMessage: string | null;
   readonly status: string | null;
   readonly connector: Record<string, unknown> | null;
-  constructor(
-    message: string,
-    stateReason: string | null,
-    status: string | null,
-    connector: Record<string, unknown> | null,
-  ) {
-    super(message);
-    this.stateReason = stateReason;
-    this.status = status;
+  constructor(connector: Record<string, unknown> | null) {
+    const c = connector ?? {};
+    const id = typeof c.id === "string" ? c.id : null;
+    const reason = typeof c.state_reason === "string" ? c.state_reason : null;
+    super(`Connector ${id ?? "unknown"} is in error: ${reason ?? "unknown reason"}`);
     this.connector = connector;
+    this.connectorId = id;
+    this.status = typeof c.status === "string" ? c.status : null;
+    this.stateReason = reason;
+    this.statusMessage = typeof c.status_message === "string" ? c.status_message : null;
+  }
+}
+
+/** The connector did not reach a final status in time. Check it again later with `connectors.getConnector`. */
+export class ConnectorTimeoutError extends IntelligenceCloudError {
+  readonly connector: Record<string, unknown> | null;
+  readonly status: string | null;
+  constructor(connector: Record<string, unknown> | null, waitedSeconds: number) {
+    const c = connector ?? {};
+    const status = typeof c.status === "string" ? c.status : null;
+    super(`Connector ${typeof c.id === "string" ? c.id : "unknown"} still "${status ?? "unknown"}" after ${Math.round(waitedSeconds)} s`);
+    this.connector = connector;
+    this.status = status;
   }
 }
 
@@ -130,22 +149,44 @@ export class FrontlineRequiredError extends IntelligenceCloudError {
   }
 }
 
-/** A workflow stopped part-way. `step` names the failing step; `partial` holds what was done; `cause` is the error. */
-export class WorkflowError extends IntelligenceCloudError {
+/**
+ * An account helper stopped part-way. `step` names the step it reached, `result` is the result so far
+ * (the same type the helper returns) and `cause` is the error that stopped it. Run the helper again
+ * with the same input: it finds what exists and carries on.
+ */
+export class AccountError extends IntelligenceCloudError {
   readonly step: string;
-  readonly partial: Record<string, unknown>;
-  constructor(step: string, partial: Record<string, unknown>, cause: unknown) {
+  readonly result: unknown;
+  constructor(step: string, result: unknown, cause: unknown) {
     const why = cause instanceof Error ? cause.message : String(cause);
-    super(`Workflow stopped at "${step}": ${why}`, { cause });
+    super(`Stopped at step "${step}": ${why}. Run the helper again to continue.`, { cause });
     this.step = step;
-    this.partial = partial;
+    this.result = result;
   }
 }
 
 /**
- * A workflow created or updated the user, but the API refused the user's number mapping
- * (usually a connector that is not `active` yet, or an extension another location monitors).
- * Fix the cause, then run the workflow again (it finds the user and carries on) or call `syncNumbers`.
+ * The helper needs the other kind of login. Account helpers (`client.accounts`) need an administrator
+ * login; conversation helpers (`client.conversations`) need the person's own user login.
+ */
+export class WrongLoginError extends IntelligenceCloudError {
+  readonly role: string | null;
+  readonly needed: "admin" | "user";
+  constructor(role: string | null, needed: "admin" | "user") {
+    super(
+      needed === "admin"
+        ? `This login has role "${role ?? "unknown"}". Account helpers need an administrator login: create the client with an administrator's email and password.`
+        : `This login has role "${role ?? "unknown"}". Conversation helpers need a user login: sign in as the person whose calls, tasks and alerts you want.`,
+    );
+    this.role = role;
+    this.needed = needed;
+  }
+}
+
+/**
+ * A helper created or updated the user, but the API refused the user's number mapping
+ * (usually a connector that is not running yet, or an extension another location monitors).
+ * Fix the cause, then run the helper again (it finds the user and carries on) or call `accounts.syncLines`.
  */
 export class ExtensionMappingError extends IntelligenceCloudError {
   readonly userId: string | null;

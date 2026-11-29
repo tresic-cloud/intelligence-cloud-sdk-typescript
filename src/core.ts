@@ -6,7 +6,7 @@ import {
   AuthError,
   ConflictError,
   EXTENSION_CONFLICT_MESSAGE,
-  FilterError,
+  InvalidRequestError,
   MfaRequiredError,
   NotFoundError,
   PasswordExpiredError,
@@ -19,7 +19,7 @@ import { project, projectKeepingUnknown, RECORDING_FIELDS } from "./projection.j
 import { MemoryTokenStore, type TokenStore, type Tokens } from "./tokens.js";
 
 export const DEFAULT_BASE_URL = "https://app.intelligence.cloud/api/v1";
-export const SDK_VERSION = "0.1.1";
+export const SDK_VERSION = "0.2.0";
 
 // ---------------------------------------------------------------- typing helpers
 type Camel<S extends string> = S extends `${infer A}_${infer B}` ? `${A}${Capitalize<Camel<B>>}` : S;
@@ -107,7 +107,7 @@ export interface ClientOptions {
    * alerts, tasks, insights) are always reduced to the documented fields.
    */
   keepUnknownFields?: boolean;
-  /** Sent as `User-Agent`. Default `intelligence-cloud-sdk-typescript/0.1.1`. */
+  /** Sent as `User-Agent`. Default `intelligence-cloud-sdk-typescript/0.2.0`. */
   userAgent?: string;
   /** A `fetch` implementation. Default: the global `fetch` (Node 20+, Next.js). Keep certificate verification on in any client you pass. */
   fetch?: typeof fetch;
@@ -158,11 +158,11 @@ export function checkBaseUrl(baseUrl: string): string {
   try {
     u = new URL(baseUrl);
   } catch {
-    throw new FilterError(`baseUrl "${baseUrl}" is not a URL.`);
+    throw new InvalidRequestError(`baseUrl "${baseUrl}" is not a URL.`);
   }
   if (u.protocol === "https:") return baseUrl;
   if (u.protocol === "http:" && LOCAL_HOSTS.has(u.hostname)) return baseUrl;
-  throw new FilterError("baseUrl must use https:// (plain http is accepted for localhost only).");
+  throw new InvalidRequestError("baseUrl must use https:// (plain http is accepted for localhost only).");
 }
 
 /** Transport, authentication, retries, error mapping and projection. */
@@ -181,6 +181,8 @@ export class Core {
   private readonly random: () => number;
   readonly now: () => number;
   private renewing: Promise<Tokens> | null = null;
+  /** Write requests (anything but GET) attempted by this client. Account helpers use it to tell a clean stop from a partial one. */
+  writes = 0;
 
   constructor(opts: ClientOptions) {
     if (!opts || !opts.email || !opts.password) {
@@ -209,6 +211,7 @@ export class Core {
     const op = OPERATIONS[operationId] as OperationSpec;
     const query = buildQuery(operationId, op.query, opts.query ?? {});
     const url = this.url(op, pathArgs, query);
+    if (op.method !== "GET") this.writes++;
     const res = await this.send(op.method, url, {
       body: op.hasBody ? opts.body ?? {} : undefined,
       headers: opts.headers,
