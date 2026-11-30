@@ -271,7 +271,7 @@ const team = customer.teams[0]!;
 
 await admin.accounts.addBaseUser(customer, { email: "sam.ortiz@example.com", firstName: "Sam", lastName: "Ortiz" }, { team, line: "2101" });
 await admin.accounts.addBaseManager(customer, { email: "dana.cho@example.com", firstName: "Dana", lastName: "Cho" }, { teams: [team], line: "2001" });
-await admin.accounts.activateAlerts(customer);   // once each team has a manager in its alert groups
+await admin.accounts.activateAlerts(customer);   // every team; a team with no manager is listed in the result
 ```
 
 Optional settings go in one options object as the last argument; names are the camelCase form of the field names in the other SDKs.
@@ -302,7 +302,7 @@ Optional settings go in one options object as the last argument; names are the c
 | `moveUser(customer, userId, { fromTeam, toTeam })` | Moves a Base User's membership and line, or swaps one of a manager's teams; call history stays with the old team | `Member` |
 | `changeLine(customer, userId, old, new)` | A Base User's line: their mapping and the team's lists (a line another Base User still holds stays listed). A manager's own line at Management only | `Member` |
 | `removeUser(customer, userId, { keepLines? })` | Clears groups and lines, then deactivates; `notes` names teams left with no manager in an alert group (alerts are not changed) | summary |
-| `activateAlerts(customer, { team? })` | Switches alerts on where each alert group has a manager | `{ switchedOn, noManager }` (noManager: teams whose alert groups have no manager, with those groups) |
+| `activateAlerts(customer, { team? })` | Switches alerts on for every team | `{ switchedOn, noManager }` (noManager: teams whose alert groups have no manager, with those groups) |
 | `sendInvitations(customer, { userIds? })` | Sends invitations not yet sent or expired; re-sends to `userIds` | user ids |
 | `listMembers(customer, { license?, team? })` | Everyone, with license (`base_user`, `base_manager`, `integration`, `other`), teams and lines | `Member[]` |
 | `licenseReport(customer)` | People by license and the number of teams (Management not counted) | counts and members |
