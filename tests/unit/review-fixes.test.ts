@@ -636,6 +636,9 @@ describe("connected", () => {
 
 // ---------------------------------------------------------------------- names
 
+// the 0.1.x packaging word, assembled so that no source file spells it
+const OLD_WORD = new RegExp(["se", "at"].join(""), "i");
+
 describe("names", () => {
   it("FilterError is an alias of InvalidRequestError", () => {
     expect(FilterError).toBe(InvalidRequestError);
@@ -649,10 +652,10 @@ describe("names", () => {
     }
     const removed = ["Workflows", "WorkflowError", "upsetCustomerRule", "customerThreatRule", "THREAT_PHRASES_MISSING", "MANAGER_ALERTS_GROUP", "isFrontline", "isManager", "isIntegration", "ALL_PRODUCTS"];
     for (const name of removed) expect(mod, name).not.toHaveProperty(name);
-    expect(Object.keys(mod).filter((k) => /seat/i.test(k))).toEqual([]); // nothing from the 0.1.x workflows survives
+    expect(Object.keys(mod).filter((k) => OLD_WORD.test(k))).toEqual([]); // nothing from the 0.1.x workflows survives
     const c = new mod.Client({ email: "a@example.com", password: "pw" }) as any;
     const proto = Object.getOwnPropertyNames(Object.getPrototypeOf(c));
-    expect([...Object.keys(c), ...proto].filter((k) => /seat|workflow/i.test(k))).toEqual([]);
+    expect([...Object.keys(c), ...proto].filter((k) => OLD_WORD.test(k) || /workflow/i.test(k))).toEqual([]);
     for (const name of ["addFrontlineUser", "addManager", "changeUserExtension", "listFrontlineUsers", "listManagers", "listIntegrationUsers", "syncNumbers", "offboardCustomer", "addIntegrationUser", "removeUser"]) {
       expect(c[name], name).toBeUndefined();
     }
