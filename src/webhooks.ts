@@ -1,7 +1,7 @@
 import type { components } from "./generated/openapi.js";
 import { WEBHOOK_SHAPES } from "./generated/spec.js";
 import { InvalidRequestError, PayloadTooLargeError, WebhookPayloadError } from "./errors.js";
-import { project } from "./projection.js";
+import type { Shape } from "./spec-types.js";
 
 /** The After Call `end_of_call_summary` event, as documented. */
 export type AfterCallSummaryEvent = components["schemas"]["AfterCallSummaryEvent"];
@@ -45,20 +45,7 @@ export function parseAfterCallEvent(
   body: string | Uint8Array | ArrayBuffer | Record<string, unknown>,
   options: { maxBytes?: number } = {},
 ): AfterCallSummaryEvent | UnknownEvent {
-  const maxBytes = options.maxBytes ?? MAX_EVENT_BYTES;
-  let obj: unknown = body;
-  if (typeof body === "string" || body instanceof Uint8Array || body instanceof ArrayBuffer) {
-    const size = typeof body === "string" ? new TextEncoder().encode(body).byteLength : body.byteLength;
-    if (size > maxBytes) throw new PayloadTooLargeError(`Body is larger than ${maxBytes} bytes.`);
-    const text = typeof body === "string" ? body : new TextDecoder().decode(body);
-    try {
-      obj = JSON.parse(text);
-    } catch {
-      throw new WebhookPayloadError("Body is not JSON.");
-    }
-  }
-  if (!obj || typeof obj !== "object" || Array.isArray(obj)) throw new WebhookPayloadError("Body is not a JSON object.");
-  const o = obj as Record<string, any>;
+  const o = loadBody(body, options.maxBytes ?? MAX_EVENT_BYTES);
   if (o.type !== "end_of_call_summary") {
     return {
       kind: "unknown",
@@ -67,15 +54,43 @@ export function parseAfterCallEvent(
       raw: o,
     };
   }
-  if (typeof o.version !== "string" || !o.version.startsWith("1.")) {
-    throw new WebhookPayloadError("Unsupported event version.");
+  const data = projectEvent(o, WEBHOOK_SHAPES.afterCallSummary) as Record<string, any>;
+  // the fields the published event marks required, with their JSON types
+  const need = (obj: Record<string, any>, key: string, ok: (v: unknown) => boolean, where: string) => {
+    if (!(key in obj)) throw new WebhookPayloadError(`${where}.${key} is missing.`);
+    if (!ok(obj[key])) throw new WebhookPayloadError(`${where}.${key} has the wrong type.`);
+    return obj[key];
+  };
+  const isObj = (v: unknown) => v !== null && typeof v === "object" && !Array.isArray(v);
+  const isStr = (v: unknown) => typeof v === "string";
+  const call = need(data, "call", isObj, "event") as Record<string, any>;
+  need(data, "location", isObj, "event");
+  need(call, "call_date", isStr, "call"); // a string that is not a date is accepted: the schema only says string
+  need(data, "version", isStr, "event");
+  need(data, "is_test", (v) => typeof v === "boolean", "event");
+  need(data, "location_id", isStr, "event");
+  need(data, "timestamp", isStr, "event");
+  need(call, "id", isStr, "call");
+  need(call, "call_type", isStr, "call");
+  need(call, "duration_seconds", (v) => typeof v === "number" && Number.isInteger(v), "call");
+  return data as AfterCallSummaryEvent;
+}
+
+/**
+ * Keeps only the keys the published event lists, at every depth. A value whose type does not match its
+ * shape (an object where a list is documented) is kept as it came, so a key made of such a value still
+ * changes the delivery key and the type check can see it.
+ */
+function projectEvent(value: unknown, shape: Shape | null | undefined): unknown {
+  if (shape === null || shape === undefined || shape === "*" || shape === "v") return value;
+  if (value === null || typeof value !== "object") return value;
+  if ("a" in shape) return Array.isArray(value) ? value.map((v) => projectEvent(v, shape.a)) : value;
+  if (Array.isArray(value)) return value;
+  const out: Record<string, unknown> = {};
+  for (const [k, sub] of Object.entries(shape.o)) {
+    if (Object.prototype.hasOwnProperty.call(value, k)) out[k] = projectEvent((value as Record<string, unknown>)[k], sub);
   }
-  if (!o.call || typeof o.call !== "object" || typeof o.call.id !== "string" || !o.call.id) {
-    throw new WebhookPayloadError("Event has no call.id.");
-  }
-  if (typeof o.location_id !== "string") throw new WebhookPayloadError("Event has no location_id.");
-  const event = project<AfterCallSummaryEvent>(o, WEBHOOK_SHAPES.afterCallSummary);
-  return { ...event, is_test: o.is_test === true };
+  return out;
 }
 
 const INSPECT = Symbol.for("nodejs.util.inspect.custom");
@@ -146,21 +161,105 @@ function plainId(v: string | null): string | null {
   return v !== null && ID_RE.test(v) ? v : null;
 }
 
+const wellFormed = (t: string): boolean => {
+  const w = t as string & { isWellFormed?: () => boolean };
+  if (typeof w.isWellFormed === "function") return w.isWellFormed();
+  for (let i = 0; i < t.length; i++) {
+    const c = t.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdbff) {
+      const n = t.charCodeAt(i + 1);
+      if (!(n >= 0xdc00 && n <= 0xdfff)) return false;
+      i++;
+    } else if (c >= 0xdc00 && c <= 0xdfff) return false;
+  }
+  return true;
+};
+
+/** Refuses a repeated key inside one object: JSON.parse would hide it by keeping the last value. */
+function assertNoRepeatedKeys(text: string): void {
+  const stack: ({ keys: Set<string>; expectKey: boolean } | "array")[] = [];
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i]!;
+    if (ch === '"') {
+      let j = i + 1;
+      while (j < text.length && text[j] !== '"') j += text[j] === "\\" ? 2 : 1;
+      const top = stack[stack.length - 1];
+      if (top && top !== "array" && top.expectKey) {
+        const key = JSON.parse(text.slice(i, j + 1)) as string;
+        if (top.keys.has(key)) throw new WebhookPayloadError("Body repeats a key inside one object.");
+        top.keys.add(key);
+        top.expectKey = false;
+      }
+      i = j + 1;
+      continue;
+    }
+    if (ch === "{") stack.push({ keys: new Set(), expectKey: true });
+    else if (ch === "[") stack.push("array");
+    else if (ch === "}" || ch === "]") stack.pop();
+    else if (ch === ",") {
+      const top = stack[stack.length - 1];
+      if (top && top !== "array") top.expectKey = true;
+    }
+    i++;
+  }
+}
+
+/** Strings (and keys) must be well-formed Unicode; numbers must be finite. */
+function assertCleanValue(v: unknown, depth = 0): void {
+  if (depth > 200) throw new WebhookPayloadError("Body is nested too deeply.");
+  if (typeof v === "string") {
+    if (!wellFormed(v)) throw new WebhookPayloadError("Body holds a lone surrogate (not valid Unicode).");
+  } else if (typeof v === "number") {
+    if (!Number.isFinite(v)) throw new WebhookPayloadError("Body holds a number that is not finite.");
+  } else if (Array.isArray(v)) {
+    for (const x of v) assertCleanValue(x, depth + 1);
+  } else if (v !== null && typeof v === "object") {
+    for (const [k, x] of Object.entries(v)) {
+      if (!wellFormed(k)) throw new WebhookPayloadError("Body holds a lone surrogate (not valid Unicode).");
+      assertCleanValue(x, depth + 1);
+    }
+  }
+}
+
+/**
+ * Parses JSON text that must be I-JSON (RFC 7493): valid UTF-8 and well-formed Unicode, no repeated key in
+ * one object, only finite numbers. Anything else is a WebhookPayloadError.
+ */
+export function parseIJson(input: string | Uint8Array | ArrayBuffer): unknown {
+  let text: string;
+  if (typeof input === "string") {
+    if (!wellFormed(input)) throw new WebhookPayloadError("Body holds a lone surrogate (not valid Unicode).");
+    text = input;
+  } else {
+    try {
+      text = new TextDecoder("utf-8", { fatal: true }).decode(input); // refuses bytes that are not UTF-8
+    } catch {
+      throw new WebhookPayloadError("Body is not valid UTF-8.");
+    }
+  }
+  if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    throw new WebhookPayloadError("Body is not JSON.");
+  }
+  assertNoRepeatedKeys(text);
+  assertCleanValue(value);
+  return value;
+}
+
 /** The parsed JSON object of a request body (string, bytes or an already-parsed object). */
 function loadBody(body: unknown, maxBytes: number): Record<string, any> {
   let obj: unknown = body;
   if (typeof body === "string" || body instanceof Uint8Array || body instanceof ArrayBuffer) {
     const size = typeof body === "string" ? new TextEncoder().encode(body).byteLength : body.byteLength;
     if (maxBytes && size > maxBytes) throw new PayloadTooLargeError(`Body is larger than ${maxBytes} bytes.`);
-    let text = typeof body === "string" ? body : new TextDecoder().decode(body);
-    if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
-    try {
-      obj = JSON.parse(text);
-    } catch {
-      throw new WebhookPayloadError("Body is not JSON.");
-    }
+    obj = parseIJson(body);
   }
   if (!obj || typeof obj !== "object" || Array.isArray(obj)) throw new WebhookPayloadError("Body is not a JSON object.");
+  assertCleanValue(obj);
   return obj as Record<string, any>;
 }
 
@@ -210,17 +309,36 @@ export function parseFirstAlertEvent(
 type EventInput = AfterCallSummaryEvent | UnknownEvent | FirstAlertEvent | string | Uint8Array | ArrayBuffer | Record<string, unknown>;
 type Known = { kind: "after_call"; event: AfterCallSummaryEvent } | { kind: "first_alert"; event: FirstAlertEvent } | { kind: "unknown"; type: string | null; raw: Record<string, unknown> };
 
-/** A stable JSON text: keys sorted, no whitespace, non-ASCII kept (the same text in every SDK language). */
-function canonicalJson(v: unknown): string {
-  if (v === null || typeof v !== "object") return JSON.stringify(v) ?? "null";
-  if (Array.isArray(v)) return "[" + v.map((x) => canonicalJson(x === undefined ? null : x)).join(",") + "]";
-  const o = v as Record<string, unknown>;
-  const keys = Object.keys(o).filter((k) => o[k] !== undefined).sort();
-  return "{" + keys.map((k) => JSON.stringify(k) + ":" + canonicalJson(o[k])).join(",") + "}";
+/**
+ * The RFC 8785 (JSON Canonicalization Scheme) text of a value, the input of a delivery key: object keys
+ * sorted by UTF-16 code units, numbers as IEEE-754 doubles written by ECMAScript's Number-to-string,
+ * strings with only the mandatory escapes, no whitespace. Integers beyond 2^53 collapse to the nearest
+ * double BY RULE (the same in every SDK language). Lone surrogates and non-finite numbers are refused.
+ */
+export function canonicalJson(v: unknown): string {
+  if (v === null) return "null";
+  switch (typeof v) {
+    case "boolean":
+      return v ? "true" : "false";
+    case "number":
+      if (!Number.isFinite(v)) throw new WebhookPayloadError("A number that is not finite cannot be hashed.");
+      return JSON.stringify(v);
+    case "string":
+      if (!wellFormed(v)) throw new WebhookPayloadError("A lone surrogate cannot be hashed.");
+      return JSON.stringify(v);
+    case "object": {
+      if (Array.isArray(v)) return "[" + v.map((x) => canonicalJson(x === undefined ? null : x)).join(",") + "]";
+      const o = v as Record<string, unknown>;
+      const keys = Object.keys(o).filter((k) => o[k] !== undefined).sort();
+      return "{" + keys.map((k) => canonicalJson(k) + ":" + canonicalJson(o[k])).join(",") + "}";
+    }
+    default:
+      throw new WebhookPayloadError("A value that is not JSON cannot be hashed.");
+  }
 }
 
 async function sha256Hex(text: string): Promise<string> {
-  const data = new TextEncoder().encode(text);
+  const data = new TextEncoder().encode(text); // the text is well-formed: nothing is replaced
   const subtle = (globalThis as { crypto?: Crypto }).crypto?.subtle;
   if (subtle) {
     const buf = await subtle.digest("SHA-256", data);

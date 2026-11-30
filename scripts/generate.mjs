@@ -92,14 +92,15 @@ function param(p) {
 }
 
 // The top-level rules of a request body, for the testing module's strict mode: required fields and, per
-// field, the JSON type and (for a list) the type of its items. Nested objects are not described. Enums and
-// formats are left out of body rules, as in the Python SDK's bundled spec: a connector of a type the API
-// accepts but this SDK has no shortcut for must pass the fake.
+// field, the JSON type, enum and format and (for a list) the same for its items. Nested objects are not
+// described. The spec lists only `netsapiens` as a connector type, so strict mode refuses any other type.
 function valueRule(s0, withItems) {
   const s = deref(s0 ?? {});
   const out = {};
   const t = s.type;
   if (t) out.type = t;
+  if (s.enum) out.enum = s.enum;
+  if (s.format) out.format = s.format;
   if (withItems && s.items) out.items = valueRule(s.items, false);
   return out;
 }

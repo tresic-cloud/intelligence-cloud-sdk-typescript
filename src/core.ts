@@ -16,6 +16,7 @@ import {
   apiErrorText,
 } from "./errors.js";
 import { buildQuery } from "./filters.js";
+import { pathArg } from "./util.js";
 import { project, projectKeepingUnknown, RECORDING_FIELDS } from "./projection.js";
 import { MemoryTokenStore, type TokenStore, type Tokens } from "./tokens.js";
 
@@ -157,25 +158,34 @@ interface Budget {
   at: number;
 }
 
-// Failure codes from fetch (undici and Node's net/tls) that mean the request never left this machine:
-// no address, no route, nothing listening, no connection in time, the TLS handshake refused. Anything
-// else, and any failure after the connection was made, may have left (default).
-const NOT_SENT_CODES = new Set([
-  "ENOTFOUND", "EAI_AGAIN", "EAI_FAIL", "EAI_NODATA", "ECONNREFUSED", "ENETUNREACH", "EHOSTUNREACH",
+// Failures that mean the request never left this machine. Errno-style codes (ECONNREFUSED, ENETUNREACH,
+// EHOSTUNREACH, ETIMEDOUT, ...) also come from an established socket after the request was written, so
+// they count only when their `syscall` is `connect` or `getaddrinfo`. undici's own connect timeout, an
+// invalid URL and the TLS certificate refusals (the handshake precedes the request) always count.
+const NOT_SENT_ERRNO = new Set(["ENOTFOUND", "EAI_AGAIN", "EAI_FAIL", "EAI_NODATA", "ECONNREFUSED", "ENETUNREACH", "EHOSTUNREACH", "ETIMEDOUT"]);
+const NOT_SENT_ALWAYS = new Set([
   "UND_ERR_CONNECT_TIMEOUT", "ERR_INVALID_URL", "ERR_INVALID_PROTOCOL", "ERR_UNSUPPORTED_PROTOCOL",
   "CERT_HAS_EXPIRED", "DEPTH_ZERO_SELF_SIGNED_CERT", "SELF_SIGNED_CERT_IN_CHAIN", "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
   "UNABLE_TO_GET_ISSUER_CERT_LOCALLY", "ERR_TLS_CERT_ALTNAME_INVALID", "CERT_NOT_YET_VALID",
 ]);
 const TIMEOUT_CODES = new Set(["UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT", "ETIMEDOUT"]);
 
-function failureCodes(err: unknown, out: string[] = [], depth = 0): string[] {
+interface FailureEntry {
+  code: string;
+  syscall?: string;
+}
+
+function failureEntries(err: unknown, out: FailureEntry[] = [], depth = 0): FailureEntry[] {
   if (!err || typeof err !== "object" || depth > 6) return out;
-  const e = err as { code?: unknown; errors?: unknown; cause?: unknown };
-  if (typeof e.code === "string") out.push(e.code);
-  if (Array.isArray(e.errors)) for (const x of e.errors) failureCodes(x, out, depth + 1);
-  if (e.cause) failureCodes(e.cause, out, depth + 1);
+  const e = err as { code?: unknown; syscall?: unknown; errors?: unknown; cause?: unknown };
+  if (typeof e.code === "string") out.push({ code: e.code, syscall: typeof e.syscall === "string" ? e.syscall : undefined });
+  if (Array.isArray(e.errors)) for (const x of e.errors) failureEntries(x, out, depth + 1);
+  if (e.cause) failureEntries(e.cause, out, depth + 1);
   return out;
 }
+
+const neverLeft = (f: FailureEntry): boolean =>
+  NOT_SENT_ALWAYS.has(f.code) || (NOT_SENT_ERRNO.has(f.code) && (f.syscall === "connect" || f.syscall === "getaddrinfo"));
 
 /**
  * What a failed fetch means. `sent` is false only when every failure code found says the request never
@@ -183,10 +193,11 @@ function failureCodes(err: unknown, out: string[] = [], depth = 0): string[] {
  * per-attempt abort timer is a timeout that may have left.
  */
 export function classifyFetchFailure(err: unknown, aborted = false): { kind: "transport" | "timeout"; sent: boolean; detail: string } {
-  const codes = failureCodes(err);
+  const entries = failureEntries(err);
+  const codes = entries.map((f) => f.code);
   const name = err && typeof err === "object" ? String((err as { name?: unknown }).name ?? "Error") : "Error";
   const timeout = aborted || name === "AbortError" || name === "TimeoutError" || codes.some((c) => TIMEOUT_CODES.has(c));
-  const sent = !(codes.length > 0 && codes.every((c) => NOT_SENT_CODES.has(c)));
+  const sent = !(entries.length > 0 && entries.every(neverLeft));
   return { kind: timeout ? "timeout" : "transport", sent, detail: codes[0] ?? (aborted ? "timed out" : name) };
 }
 const RENEW_MARGIN_MS = 30_000;
@@ -353,11 +364,8 @@ export class Core {
 
   /** Seconds to wait before the next try, or null when Retry-After asks for more than 60 seconds. */
   private backoff(attempt: number, retryAfter: string | null | undefined): number | null {
-    if (retryAfter) {
-      const w = retryAfter.trim() === "" ? Number.NaN : Number(retryAfter);
-      if (Number.isFinite(w) && w >= 0) return w > MAX_RETRY_AFTER_MS / 1000 ? null : w;
-      if (Number.isFinite(w) && w > MAX_RETRY_AFTER_MS / 1000) return null;
-    }
+    const w = parseRetryAfter(retryAfter);
+    if (w !== null) return w > MAX_RETRY_AFTER_MS / 1000 ? null : w;
     const base = Math.min(8, 0.5 * 2 ** attempt);
     return base + this.random() * (base / 2);
   }
@@ -497,11 +505,7 @@ export class Core {
   private url(op: OperationSpec, pathArgs: string[], query: Record<string, string>): string {
     let i = 0;
     const path = op.path.replace(/\{([^}]+)\}/g, (_, name: string) => {
-      const v = pathArgs[i++];
-      if (typeof v !== "string" || v.trim() === "") {
-        throw new TypeError(`Missing path parameter "${name}".`);
-      }
-      return encodeURIComponent(v);
+      return encodeURIComponent(pathArg(pathArgs[i++], `path parameter "${name}"`));
     });
     const qs = new URLSearchParams(query).toString();
     return `${this.baseUrl}${path}${qs ? `?${qs}` : ""}`;
@@ -740,13 +744,15 @@ function str(v: unknown): string | null {
   return typeof v === "string" && v !== "" ? v : null;
 }
 
+/** Retry-After in seconds: only `[0-9]{1,9}(.[0-9]+)?` counts; anything else (a date, a sign, an exponent, a huge number) is absent. */
+export function parseRetryAfter(value: string | null | undefined): number | null {
+  if (typeof value !== "string" || !/^[0-9]{1,9}(\.[0-9]+)?$/.test(value)) return null;
+  return Number(value);
+}
+
 function retryAfterMs(h: Headers | undefined): number | null {
-  const v = h?.get?.("retry-after");
-  if (!v) return null;
-  const n = Number(v);
-  if (Number.isFinite(n)) return Math.max(0, n * 1000);
-  const t = Date.parse(v);
-  return Number.isFinite(t) ? Math.max(0, t - Date.now()) : null;
+  const s = parseRetryAfter(h?.get?.("retry-after"));
+  return s === null ? null : s * 1000;
 }
 
 function secondsOrNull(ms: number | null): number | null {

@@ -1,5 +1,20 @@
-/** Base class for every error this SDK throws. */
+const brandOf = (name: string): symbol => Symbol.for(`intelligence-cloud.error.${name}`);
+
+/**
+ * Base class for every error this SDK throws.
+ *
+ * `instanceof` also works across module formats: an ESM application whose CommonJS dependency made the
+ * error (or the other way round) has two copies of these classes, so each class carries a
+ * `Symbol.for` brand on its prototype and `instanceof` looks for it. A NotFoundError is an ApiError is
+ * an IntelligenceCloudError in either copy.
+ */
 export class IntelligenceCloudError extends Error {
+  static [Symbol.hasInstance](value: unknown): boolean {
+    if (value === null || typeof value !== "object") return false;
+    if ((value as Record<symbol, unknown>)[brandOf(this.name)] === true) return true;
+    return Function.prototype[Symbol.hasInstance].call(this, value);
+  }
+
   constructor(message: string, options?: { cause?: unknown }) {
     super(message, options);
     this.name = new.target.name;
@@ -256,3 +271,12 @@ export class WebhookPayloadError extends IntelligenceCloudError {}
 export class PayloadTooLargeError extends WebhookPayloadError {}
 
 export const EXTENSION_CONFLICT_MESSAGE = "Extension is already monitored at another location.";
+
+// brand every error class (the prototype chain carries the parents' brands)
+for (const cls of [
+  IntelligenceCloudError, ApiError, AuthError, MfaRequiredError, PasswordExpiredError, NotFoundError, ConflictError,
+  ValidationError, RateLimitError, NetworkError, InvalidRequestError, ConnectorError, ConnectorTimeoutError,
+  AccountError, WrongLoginError, FrontlineRequiredError, ExtensionMappingError, WebhookPayloadError, PayloadTooLargeError,
+]) {
+  Object.defineProperty(cls.prototype, brandOf(cls.name), { value: true, enumerable: false });
+}

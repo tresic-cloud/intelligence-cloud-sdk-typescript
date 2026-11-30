@@ -28,12 +28,13 @@ import {
   ExtensionMappingError,
   IntelligenceCloudError,
   InvalidRequestError,
+  NotFoundError,
   ValidationError,
   WrongLoginError,
 } from "./errors.js";
 import { makeConnectors } from "./generated/resources.js";
 import { ConnectorSpec, isConnectorSpec, isSecretName, plainConfig } from "./secrets.js";
-import { isUuid, mergeMappings } from "./util.js";
+import { isUuid, mergeMappings, pathArg } from "./util.js";
 
 export { ConnectorSpec } from "./secrets.js";
 
@@ -186,6 +187,11 @@ export interface Customer {
   ssoTxtRecord: { name: string; value: string } | null;
   created: string[];
   existing: string[];
+  /**
+   * When this object was last read or checked against the live location list. Every helper that takes a
+   * Customer first checks it (one request) and re-reads the layout, updating it in place, when it differs.
+   */
+  refreshedAt: Date | null;
 }
 
 export interface Member {
@@ -322,11 +328,12 @@ function sameMappings(a: readonly Rec[], b: readonly Rec[]): boolean {
 }
 
 /** A string argument: refused (InvalidRequestError, before any request) when it is not a string, or empty when required. Returns it trimmed. */
-function str(value: unknown, name: string, required = true): string | null {
+function str(value: unknown, name: string, required = true, max = 200): string | null {
   if ((value === undefined || value === null) && !required) return null;
   if (typeof value !== "string") throw new InvalidRequestError(`${name}: a string${required ? "" : " or null"}`);
   const v = value.trim();
   if (required && !v) throw new InvalidRequestError(`${name} is required`);
+  if (v.length > max) throw new InvalidRequestError(`${name}: at most ${max} characters`);
   return v;
 }
 
@@ -384,20 +391,25 @@ function checkConnectorLocal(cs: ConnectorSpec | null | undefined, required = fa
 }
 
 const isCustomerObject = (v: unknown): v is Customer => v !== null && typeof v === "object" && "companyId" in v;
-const isTeamObject = (v: unknown): v is Team => v !== null && typeof v === "object" && "locationId" in v;
+const isTeamObject = (v: unknown): v is Team => v !== null && typeof v === "object" && typeof (v as { locationId?: unknown }).locationId === "string";
 
 function checkCustomerRef(customer: unknown): void {
   if (isCustomerObject(customer)) {
-    if (typeof customer.companyId !== "string" || !customer.companyId) throw new InvalidRequestError("customer.companyId is required");
+    pathArg(customer.companyId, "customer.companyId");
+    for (const t of [...(customer.management ? [customer.management] : []), ...(Array.isArray(customer.teams) ? customer.teams : [])]) {
+      if (!isTeamObject(t)) throw new InvalidRequestError("customer: every team needs a string locationId");
+      pathArg(t.locationId, "team.locationId");
+    }
     return;
   }
-  if (typeof customer !== "string" || !customer.trim()) throw new InvalidRequestError("customer: a Customer or a company id");
+  if (typeof customer !== "string") throw new InvalidRequestError("customer: a Customer or a company id");
+  pathArg(customer.trim(), "customer");
 }
 
 function checkTeamRef(team: unknown, required = true): void {
   if ((team === undefined || team === null) && !required) return;
   if (isTeamObject(team)) return;
-  if (typeof team !== "string" || !team.trim()) throw new InvalidRequestError("team: a Team, its location id or its name");
+  if (typeof team !== "string" || !team.trim() || team.length > 200) throw new InvalidRequestError("team: a Team, its location id or its name");
 }
 
 function checkPerson(person: unknown): asserts person is PersonSpec {
@@ -417,7 +429,7 @@ function checkTeamSpec(team: unknown): asserts team is TeamSpec {
   for (const f of ["name", "street", "city", "state", "country", "zipcode", "vertical"] as const) str((team as TeamSpec)[f], `team.${f}`);
 }
 
-const checkUserId = (id: unknown) => void str(id, "userId");
+const checkUserId = (id: unknown) => void pathArg(id, "userId");
 
 function cleanPhrases(phrases: Iterable<string> | null | undefined): string[] | null {
   if (phrases === null || phrases === undefined) return null;
@@ -552,29 +564,22 @@ export class Accounts {
 
   private tail: Promise<unknown> = Promise.resolve();
 
+  /**
+   * Runs `fn` after every earlier writing helper of this client has finished (lists are read, merged and
+   * written back, so two helpers at once would lose each other's lines). A failed helper does not fail the
+   * next one. Arguments are checked before a helper gets here, so a bad argument is refused at once.
+   */
+  private exclusive<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.tail.then(fn, fn);
+    this.tail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
   constructor(private readonly c: Client) {
     this.rawConnectors = makeConnectors(c.core);
-    // Every helper that writes runs one at a time: lists are read, merged and written back, so two
-    // helpers at once would lose each other's lines. A failed helper does not fail the next one.
-    const writers = [
-      "createCustomer", "addTeam", "setAlerts", "setConnector", "activateAlerts", "addBaseUser", "addBaseManager",
-      "addIntegrationUser", "changeLicense", "moveUser", "changeLine", "removeUser", "sendInvitations", "syncLines",
-      "offboardCustomer",
-    ];
-    for (const name of writers) {
-      const original = (this as any)[name].bind(this) as (...a: unknown[]) => Promise<unknown>;
-      (this as any)[name] = (...args: unknown[]) => {
-        const run = this.tail.then(
-          () => original(...args),
-          () => original(...args),
-        );
-        this.tail = run.then(
-          () => undefined,
-          () => undefined,
-        );
-        return run;
-      };
-    }
   }
 
   // ------------------------------------------------------------------ plumbing
@@ -596,10 +601,62 @@ export class Accounts {
     throw new AccountError(run.step, run.result, exc);
   }
 
+  /**
+   * The customer to work on. A company id is read live. A Customer object may be stale (a team added or
+   * stopped elsewhere): one cheap live read, the company's location list, is compared with the object's
+   * teams and Management by id and active state; if anything differs the full layout is read again and the
+   * object is updated in place. A Customer that carries a location that is not in its company is refused.
+   */
   private async resolve(customer: CustomerArg): Promise<Customer> {
-    if (customer && typeof customer === "object") return customer;
     if (typeof customer === "string" && customer.trim()) return this.getCustomer(customer.trim());
-    throw new InvalidRequestError("customer: a Customer or a company id");
+    if (!customer || typeof customer !== "object") throw new InvalidRequestError("customer: a Customer or a company id");
+    let locs: Row[];
+    try {
+      locs = await all<Row>(this.c.locations.iterCompanyLocations(customer.companyId));
+    } catch (exc) {
+      if (exc instanceof NotFoundError) throw new InvalidRequestError("This Customer's company is not visible to this login");
+      throw exc;
+    }
+    const known = new Set(locs.map((l) => l.id));
+    const active = new Set(locs.filter((l) => l.is_active ?? true).map((l) => l.id));
+    const mine = this.locationsOf(customer).map((t) => t.locationId);
+    if (mine.some((id) => !known.has(id))) {
+      throw new InvalidRequestError("The Customer carries a location that is not in its company: read it again with getCustomer");
+    }
+    if (mine.length !== active.size || !mine.every((id) => active.has(id))) {
+      const fresh = await this.getCustomer(customer.companyId);
+      const byId = new Map(this.locationsOf(customer).map((t) => [t.locationId, t] as const));
+      const keep = (t: Team): Team => {
+        const old = byId.get(t.locationId);
+        return old ? Object.assign(old, t) : t;
+      };
+      customer.management = fresh.management ? keep(fresh.management) : null;
+      customer.teams.splice(0, customer.teams.length, ...fresh.teams.map(keep));
+      customer.pending = fresh.pending;
+      customer.ssoDomainId = fresh.ssoDomainId;
+      customer.ssoTxtRecord = fresh.ssoTxtRecord;
+    }
+    customer.refreshedAt = new Date();
+    return customer;
+  }
+
+  /**
+   * Group and rule ids of these teams from a live listing made now, never from the object. A Customer read
+   * in this call (a company id was passed) is live already. A group in `need` that is missing is refused
+   * before any write.
+   */
+  private async live(customer: CustomerArg, teams: Team[], need: GroupField[] = []): Promise<void> {
+    if (typeof customer === "string") return;
+    for (const t of teams) {
+      const fresh = await this.readTeam(t.locationId, t.name, t.kind);
+      Object.assign(t.groups, fresh.groups);
+      Object.assign(t.rules, fresh.rules);
+      const wanted = t.kind === "team" ? need : need.filter((f) => f === "weeklyReports");
+      const missing = wanted.filter((f) => t.groups[f] === null).map((f) => TEAM_GROUPS[f]);
+      if (missing.length) {
+        throw new InvalidRequestError(`${t.name}: group ${missing.join(", ")} is missing; run createCustomer (or addTeam) again to restore the layout`);
+      }
+    }
   }
 
   private teamOf(cust: Customer, team: TeamArg): Team {
@@ -662,7 +719,7 @@ export class Accounts {
       const [b1, b2] = key(b);
       return a1 < b1 ? -1 : a1 > b1 ? 1 : a2 < b2 ? -1 : a2 > b2 ? 1 : 0;
     });
-    const cust: Customer = { companyId, management: null, teams: [], pending: [], ssoDomainId: null, ssoTxtRecord: null, created: [], existing: [] };
+    const cust: Customer = { companyId, management: null, teams: [], pending: [], ssoDomainId: null, ssoTxtRecord: null, created: [], existing: [], refreshedAt: null };
     for (const loc of locs) {
       const kind = loc.location_name === mgmtName ? "management" : "team";
       const team = await this.readTeam(loc.id, loc.location_name ?? "", kind);
@@ -670,6 +727,7 @@ export class Accounts {
       else cust.teams.push(team);
     }
     cust.pending = this.pendingOf(cust);
+    cust.refreshedAt = new Date();
     for (const dom of rowsOf(await c.sso.listCompanyDomains(companyId))) {
       cust.ssoDomainId = dom.id ?? null;
       const ver = dom.verification ?? {};
@@ -744,13 +802,14 @@ export class Accounts {
     bool(spec.reactivate, "reactivate");
     const mgmtName = spec.companyName + MANAGEMENT_SUFFIX;
     if (spec.team.name === mgmtName) throw new InvalidRequestError(`"${mgmtName}" is the Management location; name the team differently`);
+    return this.exclusive(async () => {
     const me = await this.requireAdmin();
     await this.checkConnector(spec.connector);
     const resellerId = spec.resellerId || me.reseller_id;
     if (!resellerId) throw new InvalidRequestError("resellerId is required (this login has none)");
     await this.verticalId(spec.team.vertical); // unknown verticals are refused before any write
 
-    const result: Customer = { companyId: "", management: null, teams: [], pending: [], ssoDomainId: null, ssoTxtRecord: null, created: [], existing: [] };
+    const result: Customer = { companyId: "", management: null, teams: [], pending: [], ssoDomainId: null, ssoTxtRecord: null, created: [], existing: [], refreshedAt: null };
     const failures: unknown[] = [];
     const run = this.run(result);
     try {
@@ -826,11 +885,13 @@ export class Accounts {
       await this.ensureInsightsHub(team);
       await this.monitorAllOff(mgmt.locationId);
       result.pending = this.pendingOf(result);
+      result.refreshedAt = new Date();
     } catch (exc) {
       this.stop(run, exc);
     }
     raiseConnectorFailure(failures, result);
     return result;
+    });
   }
 
   /**
@@ -1091,6 +1152,7 @@ export class Accounts {
     checkConnectorLocal(connector, true);
     const alerts = checkAlerts(options?.alerts);
     bool(options?.reactivate, "reactivate");
+    return this.exclusive(async () => {
     await this.requireAdmin();
     await this.checkConnector(connector, true);
     const cust = await this.resolve(customer);
@@ -1100,6 +1162,7 @@ export class Accounts {
     await this.verticalId(team.vertical);
     const settings = this.settingsFrom(alerts);
     const first = cust.teams.find((t) => t.name !== team.name);
+    if (first !== undefined) await this.live(customer, [first]);
     const made = newTeam("", team.name);
     let failure: Error | null = null;
     const run = this.run(made);
@@ -1135,6 +1198,7 @@ export class Accounts {
     }
     raiseConnectorFailure(failure ? [failure] : [], made);
     return made;
+    });
   }
 
   /**
@@ -1152,9 +1216,11 @@ export class Accounts {
       throw new InvalidRequestError("alerts sets nothing: give at least one AlertSetting");
     }
     if (isCustomerObject(customer) && options?.team !== undefined && options.team !== null) this.teamOf(customer, options.team);
+    return this.exclusive(async () => {
     await this.requireAdmin();
     const cust = await this.resolve(customer);
     const teams = this.teamsOf(cust, options?.team);
+    await this.live(customer, teams);
     const settings = this.settingsFrom(checked);
     const changed: string[] = [];
     const run = this.run(changed);
@@ -1168,6 +1234,7 @@ export class Accounts {
       this.stop(run, exc);
     }
     return changed;
+    });
   }
 
   /**
@@ -1180,6 +1247,7 @@ export class Accounts {
     checkTeamRef(options?.team, false);
     checkConnectorLocal(connector, true);
     if (isCustomerObject(customer) && options?.team !== undefined && options.team !== null) this.teamOf(customer, options.team);
+    return this.exclusive(async () => {
     await this.requireAdmin();
     await this.checkConnector(connector, true);
     const cust = await this.resolve(customer);
@@ -1190,6 +1258,7 @@ export class Accounts {
       if (!cust.teams.length) throw new InvalidRequestError("This customer has no team");
       targets = [cust.teams[0]!, ...(cust.management ? [cust.management] : [])];
     }
+    await this.live(customer, targets);
     const todo: Team[] = [];
     for (const t of targets) {
       const name = connector.name || `${t.name} phone system`;
@@ -1218,6 +1287,7 @@ export class Accounts {
     }
     raiseConnectorFailure(failures, targets);
     return targets;
+    });
   }
 
   /**
@@ -1228,6 +1298,7 @@ export class Accounts {
     checkCustomerRef(customer);
     checkTeamRef(options?.team, false);
     if (isCustomerObject(customer) && options?.team !== undefined && options.team !== null) this.teamOf(customer, options.team);
+    return this.exclusive(async () => {
     await this.requireAdmin();
     const cust = await this.resolve(customer);
     const out: ActivateResult = { switchedOn: [], noManager: [] };
@@ -1235,7 +1306,9 @@ export class Accounts {
     const managers = new Set([...people.values()].filter((p) => p.license === "base_manager").map((p) => p.id));
     const run = this.run(out);
     try {
-      for (const t of this.teamsOf(cust, options?.team)) {
+      const wanted = this.teamsOf(cust, options?.team);
+      await this.live(customer, wanted);
+      for (const t of wanted) {
         run.step = `activate:${t.name}`;
         const missing: string[] = [];
         for (const f of ALERT_GROUPS) {
@@ -1262,6 +1335,7 @@ export class Accounts {
       this.stop(run, exc);
     }
     return out;
+    });
   }
 
   // ------------------------------------------------------------------ people: reading
@@ -1692,9 +1766,11 @@ export class Accounts {
     const ln = line(options?.line);
     bool(options?.invite, "invite");
     if (isCustomerObject(customer)) this.teamOf(customer, options.team);
+    return this.exclusive(async () => {
     await this.requireAdmin();
     const cust = await this.resolve(customer);
     const t = this.teamOf(cust, options.team);
+    await this.live(customer, [t]);
     this.needConnector(t);
     await this.checkExisting(cust, person.email, "base_user");
     const result = newMember("", person.email, "base_user", [t.locationId], [ln]);
@@ -1720,6 +1796,7 @@ export class Accounts {
       this.stop(run, exc);
     }
     return result;
+    });
   }
 
   /**
@@ -1742,9 +1819,11 @@ export class Accounts {
     bool(options.invite, "invite");
     bool(options.companyReports, "companyReports");
     if (isCustomerObject(customer)) for (const x of teams) this.teamOf(customer, x);
+    return this.exclusive(async () => {
     await this.requireAdmin();
     const cust = await this.resolve(customer);
     const ts = dedupeTeams(teams.map((x) => this.teamOf(cust, x)));
+    await this.live(customer, [...ts, ...(options.companyReports && cust.management ? [cust.management] : [])], GROUP_FIELDS);
     if (cust.management === null) throw new InvalidRequestError("This customer has no Management location: run createCustomer again");
     if (own) this.needConnector(cust.management);
     await this.checkExisting(cust, person.email, "base_manager");
@@ -1764,6 +1843,7 @@ export class Accounts {
       this.stop(run, exc);
     }
     return result;
+    });
   }
 
   /**
@@ -1779,9 +1859,11 @@ export class Accounts {
       throw new InvalidRequestError('An integration user signs in with a password: set authMethod: "password"');
     }
     bool(options?.invite, "invite");
+    return this.exclusive(async () => {
     await this.requireAdmin();
     const cust = await this.resolve(customer);
     if (!cust.teams.length) throw new InvalidRequestError("This customer has no team");
+    await this.live(customer, cust.teams);
     await this.checkExisting(cust, person.email, "integration");
     const result = newMember("", person.email, "integration", cust.teams.map((t) => t.locationId));
     const run = this.run(result);
@@ -1816,6 +1898,7 @@ export class Accounts {
       this.stop(run, exc);
     }
     return result;
+    });
   }
 
   /**
@@ -1847,8 +1930,10 @@ export class Accounts {
       if (isCustomerObject(customer)) for (const x of teamList) this.teamOf(customer, x);
     }
     if (options?.line !== undefined && options.line !== null) line(options.line);
+    return this.exclusive(async () => {
     await this.requireAdmin();
     const cust = await this.resolve(customer);
+    await this.live(customer, [...cust.teams, ...(cust.management ? [cust.management] : [])]);
     if (cust.management === null) throw new InvalidRequestError("This customer has no Management location: run createCustomer again");
     const [p, people] = await this.person(cust, userId);
     if (p.license !== "base_user" && p.license !== "base_manager" && p.license !== "other") {
@@ -1867,6 +1952,7 @@ export class Accounts {
       this.stop(run, exc);
     }
     return result;
+    });
   }
 
   private async toManager(cust: Customer, p: Person, people: Map<string, Person>, ts: Team[], lineArg: string | null, run: Run<unknown>, result: Member): Promise<void> {
@@ -1961,11 +2047,13 @@ export class Accounts {
     if (isCustomerObject(customer) && this.teamOf(customer, options.fromTeam).locationId === this.teamOf(customer, options.toTeam).locationId) {
       throw new InvalidRequestError("fromTeam and toTeam are the same team");
     }
+    return this.exclusive(async () => {
     await this.requireAdmin();
     const cust = await this.resolve(customer);
     const src = this.teamOf(cust, options.fromTeam);
     const dst = this.teamOf(cust, options.toTeam);
     if (src.locationId === dst.locationId) throw new InvalidRequestError("fromTeam and toTeam are the same team");
+    await this.live(customer, [src, dst]);
     const [p, people] = await this.person(cust, userId);
     const note = `Call history stays with ${src.name}: calls captured before the move remain there.`;
     const result = this.member(p);
@@ -2008,6 +2096,7 @@ export class Accounts {
       this.stop(run, exc);
     }
     return result;
+    });
   }
 
   private async moveManager(cust: Customer, p: Person, people: Map<string, Person>, src: Team, dst: Team, run: Run<unknown>, result: Member): Promise<void> {
@@ -2050,8 +2139,10 @@ export class Accounts {
     const old = line(oldLine, "old");
     const nw = line(newLine, "new");
     if (old === nw) throw new InvalidRequestError("old and new are the same line");
+    return this.exclusive(async () => {
     await this.requireAdmin();
     const cust = await this.resolve(customer);
+    await this.live(customer, [...cust.teams, ...(cust.management ? [cust.management] : [])]);
     const [p, people] = await this.person(cust, userId);
     const result = this.member(p);
     const mgmt = cust.management;
@@ -2110,6 +2201,7 @@ export class Accounts {
       this.stop(run, exc);
     }
     return result;
+    });
   }
 
   /**
@@ -2122,8 +2214,10 @@ export class Accounts {
     checkCustomerRef(customer);
     checkUserId(userId);
     bool(options?.keepLines, "keepLines");
+    return this.exclusive(async () => {
     await this.requireAdmin();
     const cust = await this.resolve(customer);
+    await this.live(customer, [...cust.teams, ...(cust.management ? [cust.management] : [])]);
     const [p, people] = await this.person(cust, userId, true);
     if (!p.active) {
       p.mappings = unwrapMappings(await this.c.users.getUserNumberMappings(cust.companyId, p.id));
@@ -2165,6 +2259,7 @@ export class Accounts {
       this.stop(run, exc);
     }
     return out;
+    });
   }
 
   /**
@@ -2179,6 +2274,7 @@ export class Accounts {
       ids = list<string>(options.userIds, "userIds");
       for (const u of ids) checkUserId(u);
     }
+    return this.exclusive(async () => {
     await this.requireAdmin();
     const cust = await this.resolve(customer);
     const now = new Date();
@@ -2201,6 +2297,7 @@ export class Accounts {
       this.stop(run, exc);
     }
     return sent;
+    });
   }
 
   // ------------------------------------------------------------------ lines
@@ -2217,8 +2314,10 @@ export class Accounts {
   async syncLines(customer: CustomerArg, options: { dryRun?: boolean } = {}): Promise<SyncResult> {
     checkCustomerRef(customer);
     bool(options?.dryRun, "dryRun");
+    return this.exclusive(async () => {
     await this.requireAdmin();
     const cust = await this.resolve(customer);
+    await this.live(customer, cust.teams);
     const people = await this.index(cust);
     const diff: SyncResult = { teams: {}, applied: false };
     const plans: [Team, string[], TeamLinePlan][] = [];
@@ -2260,6 +2359,7 @@ export class Accounts {
     }
     diff.applied = true;
     return diff;
+    });
   }
 
   // ------------------------------------------------------------------ offboarding
@@ -2273,6 +2373,7 @@ export class Accounts {
   async offboardCustomer(customer: CustomerArg, options: { deactivateCompany?: boolean } = {}): Promise<OffboardResult> {
     checkCustomerRef(customer);
     bool(options?.deactivateCompany, "deactivateCompany");
+    return this.exclusive(async () => {
     await this.requireAdmin();
     const cust = await this.resolve(customer);
     const c = this.c;
@@ -2338,6 +2439,7 @@ export class Accounts {
       this.stop(run, exc);
     }
     return out;
+    });
   }
 }
 

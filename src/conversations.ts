@@ -12,7 +12,7 @@ import type { Page } from "./core.js";
 import { InvalidRequestError, WrongLoginError } from "./errors.js";
 import { RecordingLink } from "./intelligence.js";
 import { FirstAlertEvent, ID_RE, isFirstAlertEvent, parseFirstAlertEvent } from "./webhooks.js";
-import { isUuid } from "./util.js";
+import { isUuid, pathArg } from "./util.js";
 
 export const MAX_WINDOW_DAYS = 31;
 export const MAX_LIMIT = 200;
@@ -231,15 +231,12 @@ export interface Reference {
 
 export type TeamSelector = string | { locationId: string };
 
-const idArg = (value: unknown, name: string): string => {
-  if (typeof value !== "string" || !value.trim()) throw new InvalidRequestError(`${name}: a non-empty id`);
-  return value.trim();
-};
+const idArg = (value: unknown, name: string): string => pathArg(typeof value === "string" ? value.trim() : value, name);
 
 function checkTeam(team: unknown): void {
   if (team === undefined || team === null) return;
   if (typeof team === "object" && typeof (team as { locationId?: unknown }).locationId === "string") return;
-  if (typeof team !== "string" || !team.trim()) throw new InvalidRequestError("team: a TeamRef, a location id or a team name");
+  if (typeof team !== "string" || !team.trim() || team.length > 200) throw new InvalidRequestError("team: a TeamRef, a location id or a team name");
 }
 
 /** A `Date` or "YYYY-MM-DD" (a real calendar date). */
@@ -346,7 +343,9 @@ export class Conversations {
     }
     const term = phone ?? text;
     if (term === undefined || term === null) return undefined;
-    const t = String(term).trim();
+    if (typeof term !== "string") throw new InvalidRequestError("number and search: a string");
+    const t = term.trim();
+    if (t.length > 200) throw new InvalidRequestError("number and search: at most 200 characters");
     if (t.length < 2) throw new InvalidRequestError("search terms need at least 2 characters (shorter ones are ignored by the API)");
     return t;
   }
@@ -514,7 +513,7 @@ export class Conversations {
   /** Recent briefs for one caller (the last 31 days), for use before a callback. `limit` at most 50. */
   async callerHistory(number: string, options: { limit?: number } = {}): Promise<CallBrief[]> {
     const limit = Conversations.limit(options?.limit ?? 10, MAX_HISTORY);
-    if (number === undefined || number === null || !String(number).trim()) throw new InvalidRequestError("number is required");
+    if (typeof number !== "string" || !number.trim()) throw new InvalidRequestError("number: a non-empty string");
     const term = Conversations.searchTerm(number, null);
     const [start, end] = this.window(null, null, null, MAX_WINDOW_DAYS);
     await this.requireUser();

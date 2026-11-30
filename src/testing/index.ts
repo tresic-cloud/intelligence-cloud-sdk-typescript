@@ -14,6 +14,7 @@
 // internal and may change.
 import { Client, ConnectorSpec, InvalidRequestError, type Customer, type IntelligenceClientOptions } from "@intelligence-cloud/sdk";
 import { OPERATIONS } from "../generated/spec.js";
+import { maskedConfig } from "../secrets.js";
 import type { OperationSpec, QueryParamRule, ValueRule } from "../spec-types.js";
 
 export const RESELLER = "00000000-0000-4000-8000-0000000000aa";
@@ -68,6 +69,8 @@ export interface SeededCustomer {
 }
 
 interface Failure {
+  /** For a status on token renewal: false (default) answers before the token is used; true after it was rotated. */
+  after?: boolean;
   status?: number;
   network?: NetworkFailure;
   method?: string;
@@ -87,16 +90,29 @@ const opTable = (): { method: string; rx: RegExp; id: string }[] => {
   return rows;
 };
 
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const DATE_TIME_RE = /^\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$/;
+const UUID_RE = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12})$/;
+const INTEGER_RE = /^-?(0|[1-9][0-9]*)$/;
+const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const DATE_TIME_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d+)?(Z|([+-])(\d{2}):(\d{2}))$/;
+
+function realDate(y: number, m: number, d: number): boolean {
+  const t = new Date(Date.UTC(y, m - 1, d));
+  return t.getUTCFullYear() === y && t.getUTCMonth() === m - 1 && t.getUTCDate() === d;
+}
 
 function formatProblem(fmt: string | undefined, value: string): string | null {
   if (fmt === "uuid" && !UUID_RE.test(value)) return "not a UUID";
   if (fmt === "date-time") {
-    if (/^\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(\.\d+)?$/.test(value)) return "a date-time needs a time zone";
-    if (!DATE_TIME_RE.test(value) || Number.isNaN(Date.parse(value))) return "not an RFC 3339 date-time";
+    const m = DATE_TIME_RE.exec(value);
+    if (!m) return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?$/.test(value) ? "a date-time needs a time zone" : "not an RFC 3339 date-time";
+    const [y, mo, d, h, mi, se] = [m[1], m[2], m[3], m[4], m[5], m[6]].map(Number) as [number, number, number, number, number, number];
+    const offOk = m[8] === "Z" || (Number(m[10]) <= 23 && Number(m[11]) <= 59);
+    if (!realDate(y, mo, d) || h > 23 || mi > 59 || se > 59 || !offOk) return "not an RFC 3339 date-time";
   }
-  if (fmt === "date" && (!/^\d{4}-\d{2}-\d{2}$/.test(value) || Number.isNaN(Date.parse(value)))) return "not a date (YYYY-MM-DD)";
+  if (fmt === "date") {
+    const m = DATE_RE.exec(value);
+    if (!m || !realDate(Number(m[1]), Number(m[2]), Number(m[3]))) return "not a date (YYYY-MM-DD)";
+  }
   return null;
 }
 
@@ -139,7 +155,7 @@ function queryProblem(q: QueryParamRule, raw: string): string | null {
   const item: { type?: string; enum?: readonly unknown[]; format?: string; minimum?: number; maximum?: number } = isArray ? q.items ?? {} : q;
   for (const v of values) {
     if (item.type === "integer") {
-      if (!/^-?\d+$/.test(v)) return "must be a whole number";
+      if (!INTEGER_RE.test(v)) return "must be a whole number";
       const n = Number(v);
       if ((item.minimum !== undefined && n < item.minimum) || (item.maximum !== undefined && n > item.maximum)) {
         return `must be from ${item.minimum} to ${item.maximum}`;
@@ -243,6 +259,14 @@ export class FakeAPI {
     this._register();
   }
 
+  /** The fake holds connector keys and passwords in its state: it prints as a summary, never as that state. */
+  toJSON(): unknown {
+    return { fake: "FakeAPI", requests: this.requests.length, users: this._users.size, connectors: this._connectors.size };
+  }
+  [Symbol.for("nodejs.util.inspect.custom")](): string {
+    return `FakeAPI ${JSON.stringify(this.toJSON())}`;
+  }
+
   // ------------------------------------------------------------------ public surface
 
   /**
@@ -302,16 +326,18 @@ export class FakeAPI {
    * Make the next request that matches `method` and the path pattern `path` (without /api/v1; sign-in is
    * "/auth/login", renewal "/auth/refresh") fail once: with HTTP `status`, or with a `network` failure:
    * "connect" (never left), "read_timeout" or "write_timeout" (left, no answer), or "undecodable" (an
-   * answer that cannot be read). A renewal that fails in any way except "connect" has already used its
-   * refresh token, as a gateway error after the platform would.
+   * answer that cannot be read). A status answers before the platform acts (a renewal's token is
+   * not used); with `afterProcessing: true` it answers after the token was rotated, as a gateway error would. A
+   * renewal that fails with a network failure other than "connect" has used its refresh token.
    */
-  failNext(options: { status?: number; network?: NetworkFailure; method?: string; path?: string; retryAfter?: number }): void {
-    const { status, network, method, path, retryAfter } = options ?? {};
+  failNext(options: { status?: number; network?: NetworkFailure; method?: string; path?: string; retryAfter?: number; afterProcessing?: boolean }): void {
+    const { status, network, method, path, retryAfter, afterProcessing } = options ?? {};
+    if (afterProcessing !== undefined && typeof afterProcessing !== "boolean") throw new InvalidRequestError("afterProcessing: true or false");
     if ((status === undefined) === (network === undefined)) throw new InvalidRequestError("failNext: give status or network");
     if (network !== undefined && !NETWORK_FAILURES.includes(network)) {
       throw new InvalidRequestError(`network: one of ${JSON.stringify(NETWORK_FAILURES)}`);
     }
-    this._nextFailures.push({ status, network, method, path: path ? new RegExp("^" + path + "$") : undefined, retryAfter });
+    this._nextFailures.push({ status, network, method, path: path ? new RegExp("^" + path + "$") : undefined, retryAfter, after: afterProcessing === true });
   }
 
   /** Every request fails as if there were no network (the client throws NetworkError). */
@@ -458,6 +484,7 @@ export class FakeAPI {
       return json(200, this._issue(role, String(email)));
     }
     if (path === "/auth/refresh") {
+      if (failure && failure.status !== undefined && !failure.after) return this._failureResponse(failure); // before processing: nothing is used
       const owner = this._useRefresh(body?.refresh_token);
       let issued: Rec | null = null;
       if (owner) {
@@ -475,7 +502,7 @@ export class FakeAPI {
     this._requestRole = who[0];
     const query: Record<string, string> = {};
     url.searchParams.forEach((v, k) => (query[k] = v));
-    this.requests.push({ method, path, query, body, operation: opId });
+    this.requests.push({ method, path, query, body: maskedConfig(body), operation: opId });
     if (failure) return this._failureResponse(failure);
     if (method !== "GET" && this._failAt) {
       const [left, status] = this._failAt;
