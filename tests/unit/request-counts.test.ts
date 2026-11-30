@@ -1,19 +1,21 @@
 // Pins how many requests the common helpers make, measured against the fake (sign-in not counted). The
-// README's "How many requests" table quotes these numbers: change both together. The numbers are the
-// Python SDK's: the same helpers make the same requests in every language.
+// README's "How many requests" table quotes these numbers: change both together.
 import { describe, expect, it } from "vitest";
 import { ConnectorSpec, type CustomerSpec } from "../../src/index.js";
 import { FakeAPI } from "../../src/testing/index.js";
 
-// helper -> [1-team customer, 10-team customer]; each measured with a fresh client, so GET /me is included
+// helper -> [1-team customer, 10-team customer]; each measured with a fresh client, so GET /me is included.
+// A Customer object is checked against one live read of the company's location list, and the teams a helper
+// touches are read live (groups, rules, connectors: 3 requests a team): these counts are above the 0.3.0
+// first release's. Helpers that make no such read (create_customer, calls, brief) are unchanged.
 const EXPECTED: Record<string, [number | null, number]> = {
   create_customer: [35, 35],
-  "add_team (2nd team)": [null, 21],
-  "add_team (10th team)": [null, 21],
+  "add_team (2nd team)": [null, 25],
+  "add_team (10th team)": [null, 25],
   "create_customer, re-run": [19, 19],
   add_base_user: [36, 90],
-  "add_base_manager (every team)": [29, 137],
-  activate_alerts: [14, 86],
+  "add_base_manager (every team)": [33, 168],
+  activate_alerts: [18, 117],
   "calls (one page)": [2, 2],
   brief: [3, 3],
 };
@@ -71,7 +73,7 @@ async function measure(teams: number): Promise<Record<string, number | null>> {
 }
 
 describe("request counts", () => {
-  it.each([[0, 1], [1, 10]] as const)("column %i (%i team(s)) matches the Python SDK", async (col, teams) => {
+  it.each([[0, 1], [1, 10]] as const)("column %i (%i team(s)) is pinned", async (col, teams) => {
     const got = await measure(teams);
     const want = Object.fromEntries(Object.entries(EXPECTED).map(([k, v]) => [k, v[col]]));
     expect(got).toEqual(want);

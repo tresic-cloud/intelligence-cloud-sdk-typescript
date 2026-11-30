@@ -246,6 +246,7 @@ describe("connectors", () => {
 
   it("another connector type from type and config", async () => {
     const other = new ConnectorSpec("examplepbx", { host: "pbx.example.com", domain: "rb.example", api_token: "T0KEN-SECRET" });
+    api = new FakeAPI({ strict: false }); // the spec lists one connector type; strict mode would refuse this one
     const c = api.client();
     const cust = await c.accounts.createCustomer(spec({ connector: other }));
     expect(new Set([...api._connectors.values()].map((x) => x.type))).toEqual(new Set(["examplepbx"]));

@@ -395,7 +395,7 @@ describe("secrets", () => {
   });
 
   it("the connector's config is sent as given", async () => {
-    const api = new FakeAPI();
+    const api = new FakeAPI({ strict: false }); // strict mode knows one connector type only
     const cs = new ConnectorSpec("examplepbx", { host: "pbx.example.com", domain: "d.example", auth: { api_key: "SEND-ME" } });
     await api.client().accounts.createCustomer(spec({ connector: cs, ssoDomain: null }));
     expect(api._secretsSent[0]).toEqual({ host: "pbx.example.com", domain: "d.example", auth: { api_key: "SEND-ME" } });

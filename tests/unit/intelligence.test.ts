@@ -167,7 +167,7 @@ describe("webhook receiver", () => {
   it("refuses bodies that aren't JSON objects or are malformed events", () => {
     expect(() => parseAfterCallEvent("not json")).toThrow(WebhookPayloadError);
     expect(() => parseAfterCallEvent("[1]")).toThrow(WebhookPayloadError);
-    expect(() => parseAfterCallEvent({ ...event, call: {} })).toThrow(/call.id/);
+    expect(() => parseAfterCallEvent({ ...event, call: {} })).toThrow(/call_date/);
   });
 
   it("returns an UnknownEvent for other event types (answer 2xx and ignore)", () => {

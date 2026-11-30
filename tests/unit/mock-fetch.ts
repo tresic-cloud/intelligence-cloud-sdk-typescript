@@ -26,8 +26,8 @@ export const tokenBody = (n: number) => ({
 export const loginOk = () => jsonResponse(200, tokenBody(1));
 
 /** A failure of fetch itself, with the error code undici and Node set on the cause. */
-export function fetchFailure(code: string): Error {
-  return Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error(code), { code }) });
+export function fetchFailure(code: string, syscall = "connect"): Error {
+  return Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error(code), { code, syscall }) });
 }
 
 export function makeClient(handler: Handler, options: Record<string, unknown> = {}) {

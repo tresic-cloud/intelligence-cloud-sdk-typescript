@@ -286,18 +286,23 @@ describe("the retry policy", () => {
 });
 
 describe("what a failed fetch means (sent or not)", () => {
-  const code = (c: string) => fetchFailure(c);
+  const code = (c: string, syscall = "connect") => fetchFailure(c, syscall);
   it.each(["ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED", "ENETUNREACH", "EHOSTUNREACH", "UND_ERR_CONNECT_TIMEOUT", "ERR_INVALID_URL", "CERT_HAS_EXPIRED", "UNABLE_TO_VERIFY_LEAF_SIGNATURE"])("%s never left", (c) => {
     expect(classifyFetchFailure(code(c)).sent).toBe(false);
   });
   it.each(["ECONNRESET", "EPIPE", "UND_ERR_SOCKET", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT", "ETIMEDOUT", "SOMETHING_ELSE"])("%s may have left", (c) => {
-    expect(classifyFetchFailure(code(c)).sent).toBe(true);
+    expect(classifyFetchFailure(code(c, "read")).sent).toBe(true);
+  });
+  it.each(["EHOSTUNREACH", "ENETUNREACH", "ETIMEDOUT", "ECONNREFUSED", "ENOTFOUND"])("%s on an established socket (syscall read or write) may have left", (c) => {
+    expect(classifyFetchFailure(code(c, "read")).sent).toBe(true);
+    expect(classifyFetchFailure(code(c, "write")).sent).toBe(true);
+    expect(classifyFetchFailure(Object.assign(new Error("x"), { code: c })).sent).toBe(true); // no syscall: unsure, so may have left
   });
   it("no code, an abort, or a mix of codes may have left; an all-refused aggregate never left", () => {
     expect(classifyFetchFailure(new TypeError("fetch failed")).sent).toBe(true);
     expect(classifyFetchFailure(Object.assign(new Error("x"), { name: "AbortError" })).sent).toBe(true);
-    expect(classifyFetchFailure(Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new AggregateError([code("ECONNREFUSED").cause, code("ECONNREFUSED").cause]), { code: "ECONNREFUSED" }) })).sent).toBe(false);
-    expect(classifyFetchFailure(Object.assign(new TypeError("fetch failed"), { cause: new AggregateError([Object.assign(new Error("a"), { code: "ECONNREFUSED" }), Object.assign(new Error("b"), { code: "ECONNRESET" })]) })).sent).toBe(true);
+    expect(classifyFetchFailure(Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new AggregateError([code("ECONNREFUSED").cause, code("ECONNREFUSED").cause]), { code: "ECONNREFUSED", syscall: "connect" }) })).sent).toBe(false);
+    expect(classifyFetchFailure(Object.assign(new TypeError("fetch failed"), { cause: new AggregateError([Object.assign(new Error("a"), { code: "ECONNREFUSED", syscall: "connect" }), Object.assign(new Error("b"), { code: "ECONNRESET", syscall: "read" })]) })).sent).toBe(true);
   });
   it("the kind: timeouts are timeouts, the rest transport", () => {
     expect(classifyFetchFailure(code("UND_ERR_CONNECT_TIMEOUT")).kind).toBe("timeout");

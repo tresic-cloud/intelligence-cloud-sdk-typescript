@@ -74,16 +74,36 @@ describe("token renewal", () => {
     ["a write timeout", { network: "write_timeout" }],
     ["an unreadable answer", { network: "undecodable" }],
   ] as const)("the fake catches refresh token reuse (%s)", async (_n, failure) => {
+    const when = "status" in failure ? ({ afterProcessing: true } as const) : {}; // a gateway error after the token was rotated
     const api = new FakeAPI({ role: "user" });
     api.seedCalls(1);
     const me = api.client();
     await me.conversations.calls();
     api.expireAccessTokens();
-    api.failNext({ ...failure, path: "/auth/refresh" });
+    api.failNext({ ...failure, ...when, path: "/auth/refresh" });
     await me.conversations.calls(); // renewal fails after the platform used the token: the client signs in
     const kinds = api.authLog.map(([k]) => k);
     expect(kinds).not.toContain("refresh_reused");
     expect(kinds.slice(-2)).toEqual(["refresh", "login"]);
+  });
+
+  it("a status injected on renewal answers before the token is used, and a 429 is not token use", async () => {
+    const api = new FakeAPI({ role: "user" });
+    api.seedCalls(1);
+    const me = api.client();
+    await me.conversations.calls();
+    api.expireAccessTokens();
+    api.failNext({ status: 429, retryAfter: 1, path: "/auth/refresh" }); // before processing: the token is untouched
+    await me.conversations.calls(); // waits, sends the same token again, and it works
+    const kinds = api.authLog.map(([k]) => k);
+    expect(kinds).not.toContain("refresh_reused");
+    expect(kinds.filter((k) => k === "refresh").length).toBe(1);
+    api.expireAccessTokens();
+    api.failNext({ status: 503, path: "/auth/refresh" }); // before processing: nothing used, the client signs in
+    await me.conversations.calls();
+    expect(api.authLog.map(([k]) => k).slice(-1)).toEqual(["login"]);
+    expect(api.authLog.map(([k]) => k).filter((k) => k === "refresh").length).toBe(1);
+    expect(() => api.failNext({ status: 503, afterProcessing: "later" as never })).toThrow();
   });
 
   it("the fake ends every session when a refresh token is reused", async () => {
@@ -308,7 +328,7 @@ describe("links, alerts and the fake's surface", () => {
     const own = Object.keys(api).filter((n) => !n.startsWith("_") && n !== "fetch"); // fetch is the client's wiring (internal)
     const allowed = [
       "client", "seedCustomer", "seedCalls", "failNext", "failWrite", "networkDown", "rateLimit", "expireAccessTokens", "writes", "writesSince",
-      "count", "resetLog", "authLog", "products", "numbers", "faNumbers", "ihNumbers", "groupMembers", "requests", "connectorOutcome",
+      "count", "resetLog", "authLog", "products", "numbers", "faNumbers", "ihNumbers", "groupMembers", "requests", "connectorOutcome", "toJSON",
     ];
     for (const n of [...proto, ...own]) expect(allowed, `${n} is not in the supported surface`).toContain(n);
     for (const n of allowed) expect([...proto, ...own], `${n} is missing`).toContain(n);
