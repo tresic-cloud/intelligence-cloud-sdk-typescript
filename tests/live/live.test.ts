@@ -186,7 +186,9 @@ describe.runIf(LIVE)("live: admin (test reseller)", () => {
     if (EXPECT_CONNECTOR === "active") check(team.connectorStatus === "active" || team.connectorStatus === "connected", "connector running");
     if (SSO_DOMAIN) check(result.ssoTxtRecord?.name === `_ic-verify.${SSO_DOMAIN}`, "TXT name");
     const low = (await admin.firstAlert.getAlertRule(team.locationId, team.rules.lowSentiment!)).data?.attributes;
-    check(low?.enabled === false && low.groups?.map((g) => g.id).join() === team.groups.lowSentimentCalls, "Low Sentiment off and routed");
+    check(low?.groups?.map((g) => g.id).join() === team.groups.lowSentimentCalls, "Low Sentiment routed");
+    // a company kept from an earlier run has its rules on: only a rule created in this run must be off
+    if (result.created.includes(`rule:${team.name}:Low Sentiment`)) check(low?.enabled === false, "Low Sentiment created off");
     await cleanLayout(result);
   });
 
