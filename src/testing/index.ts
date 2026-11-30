@@ -24,7 +24,7 @@ const SECRET_WORDS = ["key", "secret", "token", "password"];
 const ROLES: Record<string, string> = { admin: "reseller_admin", user: "frontline_user" };
 export const CONNECTOR_OUTCOMES = ["active", "connected", "error", "stuck"] as const;
 export type ConnectorOutcome = (typeof CONNECTOR_OUTCOMES)[number] | "connecting";
-export const NETWORK_FAILURES = ["connect", "read_timeout", "write_timeout", "undecodable"] as const;
+export const NETWORK_FAILURES = ["connect", "read_timeout", "write_timeout", "undecodable", "reset"] as const;
 export type NetworkFailure = (typeof NETWORK_FAILURES)[number];
 
 type Rec = Record<string, any>;
@@ -368,7 +368,7 @@ export class FakeAPI {
   /**
    * Make the next request that matches `method` and the path pattern `path` (without /api/v1; sign-in is
    * "/auth/login", renewal "/auth/refresh") fail once: with HTTP `status`, or with a `network` failure:
-   * "connect" (never left), "read_timeout" or "write_timeout" (left, no answer), or "undecodable" (an
+   * "connect" (never left), "read_timeout", "write_timeout" or "reset" (left, no answer), or "undecodable" (an
    * answer that cannot be read). A status answers before the platform acts (a renewal's token is
    * not used); with `afterProcessing: true` it answers after the token was rotated, as a gateway error would. A
    * renewal that fails with a network failure other than "connect" has used its refresh token.
@@ -479,12 +479,15 @@ export class FakeAPI {
   }
 
   private _failureResponse(f: Failure): Response {
-    const fail = (code: string) => {
-      throw Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error(`${code} (FakeAPI.failNext)`), { code }) });
+    // the shapes Node's fetch (undici) gives: TypeError "fetch failed" whose cause is the underlying error
+    const fail = (name: string, code: string, message: string, extra: Record<string, unknown> = {}): never => {
+      const cause = Object.assign(new Error(message), { name, code, ...extra });
+      throw Object.assign(new TypeError("fetch failed"), { cause });
     };
-    if (f.network === "connect") fail("ECONNREFUSED");
-    if (f.network === "read_timeout") fail("UND_ERR_HEADERS_TIMEOUT");
-    if (f.network === "write_timeout") fail("UND_ERR_SOCKET");
+    if (f.network === "connect") fail("Error", "ECONNREFUSED", "connect ECONNREFUSED 127.0.0.1:443", { errno: -111, syscall: "connect", address: "127.0.0.1", port: 443 });
+    if (f.network === "read_timeout") fail("HeadersTimeoutError", "UND_ERR_HEADERS_TIMEOUT", "Headers Timeout Error");
+    if (f.network === "write_timeout") fail("SocketError", "UND_ERR_SOCKET", "other side closed");
+    if (f.network === "reset") fail("Error", "ECONNRESET", "read ECONNRESET", { errno: -104, syscall: "read" });
     if (f.network === "undecodable") {
       return new Response(new ReadableStream({ start: (c) => c.error(new TypeError("terminated")) }), { status: 200 });
     }
@@ -496,7 +499,7 @@ export class FakeAPI {
   fetch = async (input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> => {
     const url = new URL(String(input));
     const method = init.method ?? "GET";
-    if (this._down) throw Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error("the fake network is down"), { code: "ECONNREFUSED" }) });
+    if (this._down) throw Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:443"), { code: "ECONNREFUSED", errno: -111, syscall: "connect", address: "127.0.0.1", port: 443 }) });
     const [count, retryAfter] = this._limited;
     if (count > 0) {
       this._limited = [count - 1, retryAfter];

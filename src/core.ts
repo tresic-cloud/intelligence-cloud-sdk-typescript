@@ -179,8 +179,11 @@ interface FailureEntry {
 function failureEntries(err: unknown, out: FailureEntry[] = [], depth = 0): FailureEntry[] {
   if (!err || typeof err !== "object" || depth > 6) return out;
   const e = err as { code?: unknown; syscall?: unknown; errors?: unknown; cause?: unknown };
-  if (typeof e.code === "string") out.push({ code: e.code, syscall: typeof e.syscall === "string" ? e.syscall : undefined });
-  if (Array.isArray(e.errors)) for (const x of e.errors) failureEntries(x, out, depth + 1);
+  const children = Array.isArray(e.errors) && e.errors.length > 0;
+  // an AggregateError (what `localhost` gives: one attempt per address) carries the code of its attempts but
+  // no syscall of its own: the attempts are judged, not the wrapper
+  if (typeof e.code === "string" && !children) out.push({ code: e.code, syscall: typeof e.syscall === "string" ? e.syscall : undefined });
+  if (children) for (const x of e.errors as unknown[]) failureEntries(x, out, depth + 1);
   if (e.cause) failureEntries(e.cause, out, depth + 1);
   return out;
 }

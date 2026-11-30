@@ -94,6 +94,19 @@ The client signs in and renews inside `withLock`, and re-reads the store first, 
 
 ## Quick start: conversation intelligence
 
+The samples in this README use top-level `await`. That needs an ES module project (`"type": "module"` in `package.json`, or a `.mjs` file); otherwise wrap them in an async function. In a CommonJS project:
+
+```js
+const { Client } = require("@intelligence-cloud/sdk");
+
+async function main() {
+  const ic = new Client({ email: process.env.IC_USER_EMAIL, password: process.env.IC_USER_PASSWORD });
+  await ic.requireFrontline();
+  // ... the rest of the sample
+}
+main().catch((e) => { console.error(e); process.exit(1); });
+```
+
 ```ts
 import { Client } from "@intelligence-cloud/sdk";
 
@@ -481,6 +494,8 @@ try {
 
 ## Testing your code
 
+The samples here use top-level `await` too: use an ES module project (`"type": "module"`) or wrap them in an async function, as shown under Quick start.
+
 `@intelligence-cloud/sdk/testing` is a supported fake API: run your code and CI with no account and no network. `api.client({ role: "admin" | "user", ...options })` returns a real `Client` wired to it.
 
 ```js
@@ -532,7 +547,7 @@ export async function testResumesAfterAStop() {
 | `await seedCustomer({ teams = 1, people = true })` | Riverbend Auto Group through the account layer: teams, Management, two Base Users per team, one manager. Returns `SeededCustomer` (`customer`, `companyId`, `baseUsers`, `managers`) |
 | `seedCalls(n = 3, { locationId, day, alerts = true, tasks = true })` | Fictional calls with details, tasks and alerts (555-01xx numbers). Returns the call ids, newest first |
 | `connectorOutcome` | `"active"`, `"connected"`, `"error"` or `"stuck"` (never settles) for connectors created from now on |
-| `failNext({ status, network, method, path, retryAfter, afterProcessing })` | The next matching request fails once: an HTTP status, or `network: "connect"` (never left), `"read_timeout"`, `"write_timeout"` or `"undecodable"`. A status answers **before** the platform acts (a renewal's refresh token is not used); with `afterProcessing: true` the platform acts first (the token is rotated), as a gateway error after processing would. A network failure other than "connect" on a renewal has used its token |
+| `failNext({ status, network, method, path, retryAfter, afterProcessing })` | The next matching request fails once: an HTTP status, or `network: "connect"` (never left), `"read_timeout"`, `"write_timeout"` or `"reset"` (the request may have left) or `"undecodable"` (an answer that cannot be read). Each raises the error Node's fetch gives for that failure; `requestSent` is false only for "connect". A status answers **before** the platform acts (a renewal's refresh token is not used); with `afterProcessing: true` the platform acts first (the token is rotated), as a gateway error after processing would. A network failure other than "connect" on a renewal has used its token |
 | `failWrite(nth = 1, status = 400)`, `networkDown(down = true)`, `rateLimit(count = 1, retryAfter = 1)`, `expireAccessTokens()` | Simpler knobs: the nth write fails; no network; 429s; every access token expires (the next call renews) |
 | `requests`, `writes`, `writesSince(start)`, `count(method, pathRegex)`, `resetLog()`, `authLog` | The request log (sign-in and renewal are in `authLog`: "login", "refresh", and "refresh_reused" when a used refresh token was sent again, which ends every session of that login, as on the platform) |
 | `products(uid, lid)`, `numbers(uid, connectorId?)`, `faNumbers(lid)`, `ihNumbers(lid)`, `groupMembers(lid, name)` | State to assert on |
