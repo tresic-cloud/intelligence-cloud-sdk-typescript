@@ -72,6 +72,26 @@ export class PasswordExpiredError extends AuthError {
   }
 }
 
+/**
+ * The request did not complete: no connection, a timeout, or a response that could not be read.
+ * `status` is 0 and `code` is `network_error` or `timeout`. `kind` is `transport`, `timeout` or
+ * `decoding`. `requestSent` is false when the request provably never left this machine (no connection
+ * was made), so the server cannot have acted on it. The underlying error and the request are
+ * deliberately not attached: a request can hold a password, a token or a connection key.
+ */
+export class NetworkError extends ApiError {
+  readonly kind: "transport" | "timeout" | "decoding";
+  readonly requestSent: boolean;
+  constructor(kind: "transport" | "timeout" | "decoding", detail: string, requestSent = true) {
+    const code = kind === "timeout" ? "timeout" : "network_error";
+    super(0, code, apiErrorText(0, code, null, `the request did not complete (${detail})`), {
+      serverMessage: "The request did not complete.",
+    });
+    this.kind = kind;
+    this.requestSent = requestSent;
+  }
+}
+
 /** 404. Also returned for records outside your login's scope: treat as absent. */
 export class NotFoundError extends ApiError {}
 
@@ -124,44 +144,62 @@ export class ConnectorError extends IntelligenceCloudError {
   }
 }
 
-/** The connector did not reach a final status in time. Check it again later with `connectors.getConnector`. */
-export class ConnectorTimeoutError extends IntelligenceCloudError {
-  readonly connector: Record<string, unknown> | null;
-  readonly status: string | null;
+/**
+ * The connector did not reach a final status in time. Check it again later with `connectors.getConnector`.
+ * A `ConnectorError`: `stateReason` is usually empty, the connector is still settling.
+ */
+export class ConnectorTimeoutError extends ConnectorError {
+  readonly waited: number;
   constructor(connector: Record<string, unknown> | null, waitedSeconds: number) {
+    super(connector);
     const c = connector ?? {};
-    const status = typeof c.status === "string" ? c.status : null;
-    super(`Connector ${typeof c.id === "string" ? c.id : "unknown"} still "${status ?? "unknown"}" after ${Math.round(waitedSeconds)} s`);
-    this.connector = connector;
-    this.status = status;
+    this.message = `Connector ${typeof c.id === "string" ? c.id : "unknown"} still "${this.status ?? "unknown"}" after ${Math.round(waitedSeconds)} s`;
+    this.waited = waitedSeconds;
   }
 }
 
-/** The login is not a frontline user, so conversation data would come back empty. */
-export class FrontlineRequiredError extends IntelligenceCloudError {
-  readonly role: string | null;
-  constructor(role: string | null) {
-    super(
-      `This login has role "${role ?? "unknown"}". Conversation data endpoints return empty lists to admin logins: ` +
-        "sign in with a frontline integration user.",
-    );
-    this.role = role;
-  }
-}
+/** The result types an account helper returns; an `AccountError` carries one of them as `result`. */
+export type AccountResult =
+  | import("./accounts.js").Customer
+  | import("./accounts.js").Team
+  | import("./accounts.js").Team[]
+  | import("./accounts.js").Member
+  | import("./accounts.js").RemoveResult
+  | import("./accounts.js").ActivateResult
+  | import("./accounts.js").SyncResult
+  | import("./accounts.js").OffboardResult
+  | string[];
 
 /**
  * An account helper stopped part-way. `step` names the step it reached, `result` is the result so far
  * (the same type the helper returns) and `cause` is the error that stopped it. Run the helper again
- * with the same input: it finds what exists and carries on.
+ * with the same input: it finds what exists and carries on. `find(ErrorClass)` returns the first error
+ * of that class in the cause chain.
  */
-export class AccountError extends IntelligenceCloudError {
+export class AccountError<T = AccountResult> extends IntelligenceCloudError {
   readonly step: string;
-  readonly result: unknown;
-  constructor(step: string, result: unknown, cause: unknown) {
+  readonly result: T;
+  constructor(step: string, result: T, cause: unknown) {
     const why = cause instanceof Error ? cause.message : String(cause);
     super(`Stopped at step "${step}": ${why}. Run the helper again to continue.`, { cause });
     this.step = step;
     this.result = result;
+  }
+
+  /**
+   * The first error of `type` in the cause chain (`cause`, its `cause` ...), or undefined. A line another
+   * location holds arrives as AccountError, then ExtensionMappingError, then ConflictError:
+   * `err.find(ConflictError)` returns the ConflictError.
+   */
+  find<E extends Error>(type: abstract new (...args: any[]) => E): E | undefined {
+    const seen = new Set<unknown>();
+    let err: unknown = (this as { cause?: unknown }).cause;
+    while (err !== undefined && err !== null && !seen.has(err)) {
+      seen.add(err);
+      if (err instanceof type) return err;
+      err = typeof err === "object" ? (err as { cause?: unknown }).cause : undefined;
+    }
+    return undefined;
   }
 }
 
@@ -180,6 +218,17 @@ export class WrongLoginError extends IntelligenceCloudError {
     );
     this.role = role;
     this.needed = needed;
+  }
+}
+
+/**
+ * `client.intelligence` conversation data needs a frontline login; admin logins see empty lists by design.
+ * A `WrongLoginError`, kept under this name for `client.intelligence`.
+ */
+export class FrontlineRequiredError extends WrongLoginError {
+  constructor(role: string | null) {
+    super(role, "user");
+    this.message = `This login has role "${role ?? "unknown"}". Conversation data (calls, alerts, tasks, insights) needs a frontline_user login; admin logins get empty lists.`;
   }
 }
 
