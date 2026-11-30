@@ -1,8 +1,7 @@
 import type { components } from "./generated/openapi.js";
 import { WEBHOOK_SHAPES } from "./generated/spec.js";
-import { PayloadTooLargeError, WebhookPayloadError } from "./errors.js";
+import { InvalidRequestError, PayloadTooLargeError, WebhookPayloadError } from "./errors.js";
 import { project } from "./projection.js";
-import { isUuid } from "./util.js";
 
 /** The After Call `end_of_call_summary` event, as documented. */
 export type AfterCallSummaryEvent = components["schemas"]["AfterCallSummaryEvent"];
@@ -87,8 +86,11 @@ const iso = (d: Date) => d.toISOString().replace(/\.000Z$/, "Z");
  * A First Alert delivery. Take the alert id, answer 2xx, then read the alert with
  * `client.conversations.alert(event.alertId)`. Printing it shows only the alert id and time.
  *
- * The published event schema is an open object (alert id, rule, location, call, time), so only the
- * alert id is required; the other fields are null when the delivery does not carry them.
+ * The First Alert payload is not final. The published schema is an open object (alert id, rule, location,
+ * call, time). The parser needs only an alert id: letters, digits, "-" and "_" (at most 128) under
+ * `alert_id`, else `alert.id`, else `id`; the first of these present decides. Rule, location, call and
+ * time are read from the shapes seen today and are null when absent. `raw` is the whole payload as
+ * received, for anything the parser does not read yet.
  */
 const EVENT_BRAND = Symbol.for("intelligence-cloud.FirstAlertEvent");
 
@@ -132,32 +134,26 @@ export class FirstAlertEvent {
   }
 }
 
+/** An id that may go into an app link or a key: letters, digits, "-" and "_", at most 128. */
+export const ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+
 function firstStr(...values: unknown[]): string | null {
   for (const v of values) if (typeof v === "string" && v.trim()) return v.trim();
   return null;
 }
 
-function lowerUuid(v: string | null): string | null {
-  return v !== null && isUuid(v) ? v.toLowerCase() : null;
+function plainId(v: string | null): string | null {
+  return v !== null && ID_RE.test(v) ? v : null;
 }
 
-/**
- * Parse a First Alert webhook body into a `FirstAlertEvent`. Accepts the raw body (string or bytes)
- * or an already-parsed object.
- *
- * Throws `PayloadTooLargeError` (answer 413) above `maxBytes` and `WebhookPayloadError` (answer 400)
- * for a body that is not JSON or carries no alert id.
- */
-export function parseFirstAlertEvent(
-  body: string | Uint8Array | ArrayBuffer | Record<string, unknown>,
-  options: { maxBytes?: number } = {},
-): FirstAlertEvent {
-  const maxBytes = options.maxBytes ?? MAX_EVENT_BYTES;
+/** The parsed JSON object of a request body (string, bytes or an already-parsed object). */
+function loadBody(body: unknown, maxBytes: number): Record<string, any> {
   let obj: unknown = body;
   if (typeof body === "string" || body instanceof Uint8Array || body instanceof ArrayBuffer) {
     const size = typeof body === "string" ? new TextEncoder().encode(body).byteLength : body.byteLength;
-    if (size > maxBytes) throw new PayloadTooLargeError(`Body is larger than ${maxBytes} bytes.`);
-    const text = typeof body === "string" ? body : new TextDecoder().decode(body);
+    if (maxBytes && size > maxBytes) throw new PayloadTooLargeError(`Body is larger than ${maxBytes} bytes.`);
+    let text = typeof body === "string" ? body : new TextDecoder().decode(body);
+    if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
     try {
       obj = JSON.parse(text);
     } catch {
@@ -165,14 +161,33 @@ export function parseFirstAlertEvent(
     }
   }
   if (!obj || typeof obj !== "object" || Array.isArray(obj)) throw new WebhookPayloadError("Body is not a JSON object.");
-  const data = obj as Record<string, any>;
+  return obj as Record<string, any>;
+}
+
+/**
+ * Parse a First Alert webhook body into a `FirstAlertEvent`. Accepts the raw body (string or bytes)
+ * or an already-parsed object.
+ *
+ * Throws `PayloadTooLargeError` (answer 413) above `maxBytes` and `WebhookPayloadError` (answer 400)
+ * for a body that is not JSON or carries no valid alert id.
+ */
+export function parseFirstAlertEvent(
+  body: string | Uint8Array | ArrayBuffer | Record<string, unknown>,
+  options: { maxBytes?: number } = {},
+): FirstAlertEvent {
+  const data = loadBody(body, options.maxBytes ?? MAX_EVENT_BYTES);
   const sub = (k: string): Record<string, any> => (data[k] && typeof data[k] === "object" && !Array.isArray(data[k]) ? data[k] : {});
   const alert = sub("alert");
   const rule = sub("rule");
   const call = sub("call");
   const loc = sub("location");
-  const alertId = lowerUuid(firstStr(data.alert_id, alert.id, data.id));
-  if (alertId === null) throw new WebhookPayloadError("Event has no alert id.");
+  // the first place that has an id decides: a top-level alert_id that is not a string is refused rather
+  // than passed over for a nested one
+  const rawId = "alert_id" in data ? data.alert_id : "id" in alert ? alert.id : data.id;
+  const alertId = typeof rawId === "string" ? rawId.trim() : null;
+  if (!alertId || !ID_RE.test(alertId)) {
+    throw new WebhookPayloadError("Event has no valid alert id (letters, digits, '-' and '_', at most 128).");
+  }
   const stamp = firstStr(data.timestamp, data.fired_at, data.created_at, alert.created_at);
   let when: Date | null = null;
   if (stamp) {
@@ -182,59 +197,163 @@ export function parseFirstAlertEvent(
   return new FirstAlertEvent({
     alertId,
     rule: firstStr(data.rule_name, rule.name, typeof data.rule === "string" ? data.rule : null, data.alert_name, alert.rule_name, alert.name),
-    locationId: lowerUuid(firstStr(data.location_id, loc.id, alert.location_id)),
-    callId: lowerUuid(firstStr(data.call_id, call.id, alert.call_id)),
+    locationId: plainId(firstStr(data.location_id, loc.id, alert.location_id)),
+    callId: plainId(firstStr(data.call_id, call.id, alert.call_id)),
     timestamp: when,
     isTest: data.is_test === true,
     raw: { ...data },
   });
 }
 
-/** Storage for `Deduplicator`. Swap in a shared store (a database or cache) for multi-instance deployments. */
+// ---------------------------------------------------------------- one delivery, one key
+
+type EventInput = AfterCallSummaryEvent | UnknownEvent | FirstAlertEvent | string | Uint8Array | ArrayBuffer | Record<string, unknown>;
+type Known = { kind: "after_call"; event: AfterCallSummaryEvent } | { kind: "first_alert"; event: FirstAlertEvent } | { kind: "unknown"; type: string | null; raw: Record<string, unknown> };
+
+/** A stable JSON text: keys sorted, no whitespace, non-ASCII kept (the same text in every SDK language). */
+function canonicalJson(v: unknown): string {
+  if (v === null || typeof v !== "object") return JSON.stringify(v) ?? "null";
+  if (Array.isArray(v)) return "[" + v.map((x) => canonicalJson(x === undefined ? null : x)).join(",") + "]";
+  const o = v as Record<string, unknown>;
+  const keys = Object.keys(o).filter((k) => o[k] !== undefined).sort();
+  return "{" + keys.map((k) => JSON.stringify(k) + ":" + canonicalJson(o[k])).join(",") + "}";
+}
+
+async function sha256Hex(text: string): Promise<string> {
+  const data = new TextEncoder().encode(text);
+  const subtle = (globalThis as { crypto?: Crypto }).crypto?.subtle;
+  if (subtle) {
+    const buf = await subtle.digest("SHA-256", data);
+    return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+  }
+  const nodeCrypto = await import("node:crypto");
+  return nodeCrypto.createHash("sha256").update(data).digest("hex");
+}
+
+/** An After Call event, a First Alert event or an unknown one, from an event, a parsed body or raw bytes. */
+function asEvent(item: unknown): Known {
+  if (isFirstAlertEvent(item)) return { kind: "first_alert", event: item };
+  if (item && typeof item === "object" && (item as { kind?: unknown }).kind === "unknown" && "raw" in item) {
+    const u = item as UnknownEvent;
+    return { kind: "unknown", type: u.type, raw: u.raw };
+  }
+  const body = loadBody(item, MAX_EVENT_BYTES);
+  const ev = parseAfterCallEvent(body);
+  if (isUnknownEvent(ev)) {
+    try {
+      return { kind: "first_alert", event: parseFirstAlertEvent(body) };
+    } catch (e) {
+      if (e instanceof WebhookPayloadError) return { kind: "unknown", type: ev.type, raw: ev.raw };
+      throw e;
+    }
+  }
+  return { kind: "after_call", event: ev };
+}
+
+/**
+ * The key to store a delivery under: the call id for an After Call event, the alert id for a First Alert
+ * event. Store by it and upsert: a later delivery for the same call replaces the earlier one.
+ */
+export function upsertKey(event: EventInput): string {
+  const ev = asEvent(event);
+  if (ev.kind === "after_call") return ev.event.call.id;
+  if (ev.kind === "first_alert") return ev.event.alertId;
+  throw new WebhookPayloadError("Not an After Call or First Alert event.");
+}
+
+/**
+ * The identity of one exact delivery: event type, location, call (or alert) id, and a SHA-256 of the
+ * canonical JSON body. A re-delivery of the same content has the same key; a later delivery with newer
+ * data does not. The same key as the Python SDK for the same event.
+ */
+export async function deliveryKey(event: EventInput): Promise<string> {
+  if (typeof event === "string" && !event.replace(/^[\ufeff \t\r\n]+/, "").startsWith("{")) {
+    throw new InvalidRequestError(
+      "seen(event) and remember(event) take the event, its parsed body or the raw request body, not an id: an id alone cannot tell newer data apart",
+    );
+  }
+  const ev = asEvent(event);
+  if (ev.kind === "after_call") {
+    const e = ev.event;
+    return `${e.type}:${e.location_id}:${e.call.id}:${await sha256Hex(canonicalJson(e))}`;
+  }
+  if (ev.kind === "first_alert") return `first_alert:${ev.event.alertId}:${await sha256Hex(canonicalJson(ev.event.raw))}`;
+  return `${ev.type}:${await sha256Hex(canonicalJson(ev.raw))}`;
+}
+
+/** Remembers delivery keys. `has` only checks; `add` records (after your durable write). */
 export interface DedupStore {
-  /** Return true if `key` was already recorded; otherwise record it and return false. Must be atomic. */
-  checkAndAdd(key: string): boolean | Promise<boolean>;
+  has(key: string): boolean | Promise<boolean>;
+  add(key: string): void | Promise<void>;
 }
 
 /** In-memory LRU store (per process). */
 export class MemoryDedupStore implements DedupStore {
   private readonly keys = new Map<string, true>();
   constructor(private readonly maxSize = 10_000) {}
-  checkAndAdd(key: string): boolean {
-    if (this.keys.has(key)) {
-      this.keys.delete(key);
-      this.keys.set(key, true); // refresh recency
-      return true;
-    }
+  has(key: string): boolean {
+    if (!this.keys.has(key)) return false;
+    this.keys.delete(key);
+    this.keys.set(key, true); // refresh recency
+    return true;
+  }
+  add(key: string): void {
+    this.keys.delete(key);
     this.keys.set(key, true);
     if (this.keys.size > this.maxSize) {
       const oldest = this.keys.keys().next().value;
       if (oldest !== undefined) this.keys.delete(oldest);
     }
-    return false;
   }
 }
 
+function present(event: unknown): EventInput {
+  if (event === undefined || event === null || event === "" || (event instanceof Uint8Array && event.byteLength === 0)) {
+    throw new InvalidRequestError("an event is required");
+  }
+  return event as EventInput;
+}
+
 /**
- * De-duplicate deliveries on `call.id` (After Call) or the alert id (First Alert). Retries and calls
- * with several legs can deliver the same call more than once.
+ * Recognises an exact re-delivery, and never hides newer data or loses an event.
  *
- *     const dedup = new Deduplicator();
- *     if (await dedup.isDuplicate(event.call.id)) return; // already handled
+ * Check, store, then remember:
  *
- * The same name and meaning in every SDK: Python `is_duplicate`, PHP `isDuplicate`.
+ *     if (await dedup.seen(event)) return new Response(null, { status: 204 });   // an exact re-delivery you already stored
+ *     await store.upsert(upsertKey(event), event);                               // your durable write, keyed on the call id
+ *     await dedup.remember(event);                                               // only after the write succeeded
+ *     return new Response(null, { status: 204 });                                // on a storage failure answer 5xx and do not remember
+ *
+ * `seen` only checks; it records nothing, so a delivery whose storage failed is processed again when the
+ * sender retries. A delivery's identity is its event type, location and call (or alert) id and its
+ * content (a SHA-256 of the canonical JSON body: the payload carries no per-delivery version). A later
+ * delivery for the same call with changed content is not seen: upsert it.
+ *
+ * Takes an event object, a parsed body or the raw request body; a string that is not JSON is refused
+ * (`InvalidRequestError`), because an id alone cannot tell newer data apart.
+ *
+ * The default store is in memory, per process: with more than one worker or process pass a shared `store`
+ * with `has(key)` and `add(key)`, for example a cache key with an expiry.
  */
 export class Deduplicator {
   private readonly store: DedupStore;
   constructor(options: { maxSize?: number; store?: DedupStore } = {}) {
     this.store = options.store ?? new MemoryDedupStore(options.maxSize ?? 10_000);
   }
-  /** True if this id was seen before. The first call for an id records it and returns false. */
-  async isDuplicate(id: string): Promise<boolean> {
-    return Boolean(await this.store.checkAndAdd(id));
+  /** True when this exact delivery was remembered before. Records nothing. */
+  async seen(event: EventInput): Promise<boolean> {
+    return Boolean(await this.store.has(await deliveryKey(present(event))));
   }
-  /** @deprecated Use `isDuplicate` (same result). */
-  seen(id: string): Promise<boolean> {
-    return this.isDuplicate(id);
+  /** Record this delivery. Call it after your durable write succeeded. */
+  async remember(event: EventInput): Promise<void> {
+    await this.store.add(await deliveryKey(present(event)));
+  }
+  /** The call id (After Call) or alert id (First Alert) to store the delivery under. */
+  static upsertKey(event: EventInput): string {
+    return upsertKey(event);
+  }
+  /** The call id (After Call) or alert id (First Alert) to store the delivery under. */
+  upsertKey(event: EventInput): string {
+    return upsertKey(event);
   }
 }
