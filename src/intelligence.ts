@@ -1,6 +1,6 @@
 import type { Client } from "./client.js";
 import type { Page } from "./core.js";
-import { FilterError, FrontlineRequiredError } from "./errors.js";
+import { InvalidRequestError, FrontlineRequiredError } from "./errors.js";
 import type { components } from "./generated/openapi.js";
 
 type S = components["schemas"];
@@ -17,10 +17,24 @@ export type TopicCall = NonNullable<S["TopicCallList"]["data"]>[number];
 export type AlertsDashboard = NonNullable<S["AlertsDashboardResponse"]["data"]>;
 export type InsightsDashboard = NonNullable<S["InsightsDashboardResponse"]["data"]>;
 
-/** A call's recording link. `expiresAt` is RFC 3339; the link stops working then (120 minutes after issue). */
-export interface RecordingLink {
-  url: string | null;
-  expiresAt: string | null;
+/**
+ * A call's recording link. `expiresAt` is RFC 3339; the link stops working then (120 minutes after
+ * issue). Anyone holding the link can download the audio: it is hidden from `JSON.stringify`,
+ * `console.log` and `String()`; read `url` when you need it.
+ */
+export class RecordingLink {
+  constructor(
+    public url: string | null,
+    public expiresAt: string | null,
+  ) {
+    const show = () => ({ url: this.url === null ? null : "***", expiresAt: this.expiresAt });
+    Object.defineProperty(this, "toJSON", { value: show, enumerable: false });
+    Object.defineProperty(this, "toString", { value: () => `RecordingLink(${JSON.stringify(show())})`, enumerable: false });
+    Object.defineProperty(this, Symbol.for("nodejs.util.inspect.custom"), {
+      value: (_d: number, o: unknown, inspect?: (v: unknown, o: unknown) => string) => (inspect ? `RecordingLink ${inspect(show(), o)}` : `RecordingLink(${JSON.stringify(show())})`),
+      enumerable: false,
+    });
+  }
 }
 
 /** The outcome of a webhook test send: whether your endpoint answered 2xx, and its HTTP status. */
@@ -135,7 +149,7 @@ function only(given: object, allowed: readonly string[], method: string): void {
   for (const [k, v] of Object.entries(given)) {
     if (v === undefined) continue;
     if (!allowed.includes(k)) {
-      throw new FilterError(`"${k}" is not a filter of ${method}. Supported: ${allowed.join(", ")}.`);
+      throw new InvalidRequestError(`"${k}" is not a filter of ${method}. Supported: ${allowed.join(", ")}.`);
     }
   }
 }
@@ -186,7 +200,7 @@ export class Intelligence {
   private callQuery(f: CallSearch): Record<string, unknown> {
     only(f, CALL_FILTERS, "searchCalls");
     if (f.phone !== undefined && f.text !== undefined) {
-      throw new FilterError("Give phone or text, not both: the API has one search field.");
+      throw new InvalidRequestError("Give phone or text, not both: the API has one search field.");
     }
     return {
       date_from: f.dateFrom,
@@ -241,7 +255,7 @@ export class Intelligence {
   async getRecordingUrl(callId: string): Promise<RecordingLink> {
     const call = await this.getCall(callId);
     const v = (call as { vcon?: { recording_url?: string | null; recording_url_expires_at?: string | null } }).vcon;
-    return { url: v?.recording_url ?? null, expiresAt: v?.recording_url_expires_at ?? null };
+    return new RecordingLink(v?.recording_url ?? null, v?.recording_url_expires_at ?? null);
   }
 
   // ------------------------------------------------------------------ alerts
@@ -283,7 +297,7 @@ export class Intelligence {
   async getAlert(alertId: string, options: { withCall?: boolean } = {}): Promise<(Alert & { call?: CallDetail }) | null> {
     const id = alertId.trim().toLowerCase();
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id)) {
-      throw new FilterError("alertId must be a UUID.");
+      throw new InvalidRequestError("alertId must be a UUID.");
     }
     const page = await this.searchAlerts({ text: id, limit: 10 });
     const alert = page.items.find((a) => (a.id ?? "").toLowerCase() === id);
@@ -356,7 +370,7 @@ export class Intelligence {
    * whatever users' number mappings say. `enabled: false` pauses it (there is no delete).
    */
   async setAfterCallWebhook(locationId: string, url: string, enabled = true): Promise<AfterCallWebhook> {
-    if (!/^https:\/\//i.test(url)) throw new FilterError("The webhook URL must use HTTPS.");
+    if (!/^https:\/\//i.test(url)) throw new InvalidRequestError("The webhook URL must use HTTPS.");
     const r = await this.c.webhooks.saveAfterCallWebhook(locationId, { webhook_url: url, enabled });
     return (r.data ?? {}) as AfterCallWebhook;
   }
@@ -379,14 +393,14 @@ export class Intelligence {
    * configuration PUT would otherwise clear the monitored numbers.
    */
   async setFirstAlertWebhook(locationId: string, url: string | null) {
-    if (url !== null && !/^https:\/\//i.test(url)) throw new FilterError("The webhook URL must use HTTPS.");
+    if (url !== null && !/^https:\/\//i.test(url)) throw new InvalidRequestError("The webhook URL must use HTTPS.");
     return (await this.c.firstAlert.setWebhookUrl(locationId, url)).data ?? {};
   }
 
   /** Send a test request to `url` (default: the saved URL). Returns only success and your endpoint's status. */
   async testFirstAlertWebhook(locationId: string, url?: string): Promise<WebhookTestResult> {
     const target = url ?? (await this.getFirstAlertWebhook(locationId));
-    if (!target) throw new FilterError("No First Alert webhook URL is set for this location; pass one.");
+    if (!target) throw new InvalidRequestError("No First Alert webhook URL is set for this location; pass one.");
     const d = (await this.c.firstAlert.testFirstAlertWebhook(locationId, { url: target })).data ?? {};
     return { success: Boolean(d.success), http_status: d.status_code ?? null };
   }

@@ -1,5 +1,5 @@
 import { Core, type BodyOf, type ClientOptions, type ItemOf, type ResponseOf } from "./core.js";
-import { ConnectorError, FilterError, ValidationError } from "./errors.js";
+import { ConnectorError, ConnectorTimeoutError, InvalidRequestError, ValidationError } from "./errors.js";
 import type { components } from "./generated/openapi.js";
 import {
   makeAccount,
@@ -28,11 +28,17 @@ import {
   type TopicCallSearch,
 } from "./intelligence.js";
 import { mergeMappings, numbersFor, uuid4 } from "./util.js";
-import { Workflows } from "./workflows.js";
+import { Accounts } from "./accounts.js";
+import { Conversations } from "./conversations.js";
 
 type S = components["schemas"];
 export type ProductKey = S["ProductKey"];
 export type Connector = S["Connector"];
+
+/** A running connector reports either of these. */
+export const RUNNING = ["active", "connected"] as const;
+/** The app address that links to call and alert pages point to unless `appUrl` says otherwise. */
+export const DEFAULT_APP_URL = "https://app.intelligence.cloud";
 
 export interface ConnectorWaitOptions {
   /** Wait until the connector settles. Default true. */
@@ -49,6 +55,25 @@ export interface IntelligenceClientOptions extends ClientOptions {
    * (admin logins get empty lists by design). Default true.
    */
   checkRole?: boolean;
+  /**
+   * `client.conversations` shows caller numbers as their last four digits (and masks digit runs of
+   * five or more inside names). Default true; false shows them in full.
+   */
+  maskNumbers?: boolean;
+  /** The app's address, for the links on call and alert briefs and `conversations.reference`. https only. Default `https://app.intelligence.cloud`. */
+  appUrl?: string;
+}
+
+/** The app address for page links: https only, trailing slash removed. */
+export function checkAppUrl(appUrl: string): string {
+  let u: URL;
+  try {
+    u = new URL(appUrl);
+  } catch {
+    throw new InvalidRequestError("appUrl must be an https:// URL.");
+  }
+  if (u.protocol !== "https:" || !u.hostname) throw new InvalidRequestError("appUrl must be an https:// URL.");
+  return appUrl.replace(/\/+$/, "");
 }
 
 type ConnectorData = NonNullable<ResponseOf<"getConnector">["data"]>;
@@ -61,11 +86,10 @@ function uniq<T>(xs: Iterable<T>): T[] {
 /**
  * Intelligence Cloud partner API client. One client per credential.
  *
- * - Customer lifecycle (admin credentials): low-level namespaces mirroring the API reference
- *   (`companies`, `locations`, `users`, …) and the Base Intelligence Seat workflows
- *   (`client.workflows.provisionSeatCustomer(…)`, also on the client itself).
- * - Conversation intelligence (frontline credentials): `client.intelligence.searchCalls(…)`,
- *   also on the client itself (`client.searchCalls(…)`).
+ * - Customer lifecycle (administrator login): low-level namespaces mirroring the API reference
+ *   (`companies`, `locations`, `users`, …) and the account layer, `client.accounts`.
+ * - A signed-in person's own calls, tasks and alerts (user login): `client.conversations`, and the
+ *   read helpers `client.intelligence.searchCalls(…)`, also on the client itself.
  *
  *     const ic = new Client({ email: process.env.IC_EMAIL!, password: process.env.IC_PASSWORD! });
  */
@@ -92,11 +116,19 @@ export class Client {
   readonly webhooks;
   /** Conversation intelligence helpers (frontline credentials). */
   readonly intelligence: Intelligence;
-  /** Base Intelligence Seat workflows (admin credentials). */
-  readonly workflows: Workflows;
+  /** Create and maintain customers: teams, people, lines, alerts (administrator login). */
+  readonly accounts: Accounts;
+  /** A signed-in person's own calls, tasks and alerts, with careful defaults (user login). */
+  readonly conversations: Conversations;
+  /** Whether `conversations` masks caller numbers. */
+  readonly maskNumbers: boolean;
+  /** The app's address for page links. */
+  readonly appUrl: string;
 
   constructor(options: IntelligenceClientOptions) {
     const c = (this.core = new Core(options));
+    this.maskNumbers = options.maskNumbers ?? true;
+    this.appUrl = checkAppUrl(options.appUrl ?? DEFAULT_APP_URL);
 
     this.resellers = makeResellers(c);
     this.sso = makeSso(c);
@@ -126,7 +158,7 @@ export class Client {
       removeProducts: async (companyId: string, productKeys: ProductKey[]) => {
         const cur = await companyProducts(companyId);
         const next = cur.filter((k) => !productKeys.includes(k));
-        if (next.length === 0) throw new FilterError("A company keeps at least one product; the API ignores an empty list.");
+        if (next.length === 0) throw new InvalidRequestError("A company keeps at least one product; the API ignores an empty list.");
         if (next.length === cur.length) return companies.getCompany(companyId);
         return companies.updateCompany(companyId, { enabled_products: next });
       },
@@ -227,21 +259,17 @@ export class Client {
       final: string[],
       o: { timeout?: number; checkInterval?: number; raiseOnError?: boolean } = {},
     ): Promise<ConnectorData> => {
-      const deadline = c.now() + (o.timeout ?? 600) * 1000;
+      const start = c.now();
+      const deadline = start + (o.timeout ?? 600) * 1000;
       for (;;) {
         const conn = ((await connectors.getConnector(locationId, connectorId)).data ?? {}) as ConnectorData;
         const st = conn.status ?? null;
         if (st === "error" && (o.raiseOnError ?? true) && !final.includes("error")) {
-          throw new ConnectorError(
-            `Connector is in error${conn.state_reason ? ` (${conn.state_reason})` : ""}.`,
-            conn.state_reason ?? null,
-            st,
-            conn as Record<string, unknown>,
-          );
+          throw new ConnectorError(conn as Record<string, unknown>);
         }
         if (st && final.includes(st)) return conn;
         if (c.now() >= deadline) {
-          throw new ConnectorError(`Connector did not settle in time (status ${st ?? "unknown"}).`, null, st, conn as Record<string, unknown>);
+          throw new ConnectorTimeoutError(conn as Record<string, unknown>, (c.now() - start) / 1000);
         }
         await c.sleep((o.checkInterval ?? 10) * 1000);
       }
@@ -254,19 +282,19 @@ export class Client {
       ...connectors,
       waitForStatus,
       /**
-       * Create a connector (202) and, by default, wait until it is `active`.
+       * Create a connector (202) and, by default, wait until it is running (`active` or `connected`).
        * Throws `ConnectorError` with `stateReason` (e.g. `invalid_permissions`) when it ends in `error`.
        */
       createConnector: async (locationId: string, body: BodyOf<"createConnector">, o: ConnectorWaitOptions = {}) =>
-        settle(locationId, await connectors.createConnector(locationId, body), ["active"], o),
-      /** Update a connector; when it reconnects (202), wait until it is `active`. */
+        settle(locationId, await connectors.createConnector(locationId, body), [...RUNNING], o),
+      /** Update a connector; when it reconnects (202), wait until it is running. */
       updateConnector: async (locationId: string, connectorId: string, body: BodyOf<"updateConnector">, o: ConnectorWaitOptions = {}) => {
         const r = await connectors.updateConnector(locationId, connectorId, body);
-        return r.data?.status === "connecting" ? settle(locationId, r, ["active"], o) : r;
+        return r.data?.status === "connecting" ? settle(locationId, r, [...RUNNING], o) : r;
       },
-      /** Restart a connector and, by default, wait until it is `active` (ConnectorError on `error`). */
+      /** Restart a connector and, by default, wait until it is running, `active` or `connected` (ConnectorError on `error`). */
       reactivateConnector: async (locationId: string, connectorId: string, o: ConnectorWaitOptions = {}) =>
-        settle(locationId, await connectors.reactivateConnector(locationId, connectorId), ["active"], o),
+        settle(locationId, await connectors.reactivateConnector(locationId, connectorId), [...RUNNING], o),
       /** Stop a connector and, by default, wait until it is `inactive`. */
       deactivateConnector: async (locationId: string, connectorId: string, o: ConnectorWaitOptions = {}) =>
         settle(locationId, await connectors.deactivateConnector(locationId, connectorId), ["inactive"], o, false),
@@ -447,7 +475,8 @@ export class Client {
     };
 
     this.intelligence = new Intelligence(this, options.checkRole ?? true);
-    this.workflows = new Workflows(this);
+    this.accounts = new Accounts(this);
+    this.conversations = new Conversations(this);
   }
 
   // ================================================================ session
@@ -484,19 +513,4 @@ export class Client {
   getFirstAlertWebhook(locationId: string) { return this.intelligence.getFirstAlertWebhook(locationId); }
   setFirstAlertWebhook(locationId: string, url: string | null) { return this.intelligence.setFirstAlertWebhook(locationId, url); }
   testFirstAlertWebhook(locationId: string, url?: string) { return this.intelligence.testFirstAlertWebhook(locationId, url); }
-
-  // ================================================================ workflow shortcuts
-  provisionSeatCustomer(...a: Parameters<Workflows["provisionSeatCustomer"]>) { return this.workflows.provisionSeatCustomer(...a); }
-  getSeatCustomer(...a: Parameters<Workflows["getSeatCustomer"]>) { return this.workflows.getSeatCustomer(...a); }
-  addFrontlineUser(...a: Parameters<Workflows["addFrontlineUser"]>) { return this.workflows.addFrontlineUser(...a); }
-  addManager(...a: Parameters<Workflows["addManager"]>) { return this.workflows.addManager(...a); }
-  activateSeatAlerts(...a: Parameters<Workflows["activateSeatAlerts"]>) { return this.workflows.activateSeatAlerts(...a); }
-  changeUserExtension(...a: Parameters<Workflows["changeUserExtension"]>) { return this.workflows.changeUserExtension(...a); }
-  removeUser(...a: Parameters<Workflows["removeUser"]>) { return this.workflows.removeUser(...a); }
-  listFrontlineUsers(...a: Parameters<Workflows["listFrontlineUsers"]>) { return this.workflows.listFrontlineUsers(...a); }
-  listManagers(...a: Parameters<Workflows["listManagers"]>) { return this.workflows.listManagers(...a); }
-  addIntegrationUser(...a: Parameters<Workflows["addIntegrationUser"]>) { return this.workflows.addIntegrationUser(...a); }
-  listIntegrationUsers(...a: Parameters<Workflows["listIntegrationUsers"]>) { return this.workflows.listIntegrationUsers(...a); }
-  offboardCustomer(...a: Parameters<Workflows["offboardCustomer"]>) { return this.workflows.offboardCustomer(...a); }
-  syncNumbers(...a: Parameters<Workflows["syncNumbers"]>) { return this.workflows.syncNumbers(...a); }
 }

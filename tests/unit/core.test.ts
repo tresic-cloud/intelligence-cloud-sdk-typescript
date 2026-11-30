@@ -4,6 +4,7 @@ import {
   AuthError,
   ConflictError,
   ConnectorError,
+  ConnectorTimeoutError,
   EXTENSION_CONFLICT_MESSAGE,
   MfaRequiredError,
   MemoryTokenStore,
@@ -263,7 +264,7 @@ describe("users", () => {
     const loc = api.addLocation(cid, "Main");
     api.on("POST", "/companies/{c}/users", (req) => {
       const uid = id("40");
-      api.users.set(uid, { id: uid, company_id: cid, email: req.body.email, role: "frontline_user", status: "invited", location_ids: [], products: new Set(), first_name: "A", last_name: "B" });
+      api.users.set(uid, { id: uid, company_id: cid, email: req.body.email, role: "frontline_user", status: "invited", location_ids: [], products: new Map(), first_name: "A", last_name: "B" });
       return { status: 422, body: { error: { code: "VALIDATION_ERROR", message: "One or more locations not found" } } };
     });
     const r = await api.client().users.createCompanyUser(cid, { email: "Half@Example.com", first_name: "A", last_name: "B", role: "frontline_user", location_ids: [loc], auth_method: "password" });
@@ -299,7 +300,7 @@ describe("connectors", () => {
     api.connectorPlan = ["connecting"];
     let t = 0;
     const err = await api.client({ now: () => (t += 10_000) }).connectors.createConnector(id(), body).catch((e) => e);
-    expect(err).toBeInstanceOf(ConnectorError);
+    expect(err).toBeInstanceOf(ConnectorTimeoutError);
     expect(api.count("GET", "/locations/{l}/connectors/{c}")).toBeLessThanOrEqual(61);
   });
 
@@ -311,13 +312,13 @@ describe("connectors", () => {
     expect(err.stateReason).toBe("invalid_permissions");
   });
 
-  it("times out with ConnectorError", async () => {
+  it("times out with ConnectorTimeoutError", async () => {
     const api = new FakeApi();
     api.connectorPlan = ["connecting"];
     let t = 0;
     const err = await api.client({ now: () => (t += 10_000) }).connectors.createConnector(id(), body, { timeout: 30 }).catch((e) => e);
-    expect(err).toBeInstanceOf(ConnectorError);
-    expect(err.message).toMatch(/did not settle/);
+    expect(err).toBeInstanceOf(ConnectorTimeoutError);
+    expect(err.status).toBe("connecting");
   });
 
   it("returns at once with wait: false", async () => {

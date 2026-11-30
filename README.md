@@ -1,9 +1,9 @@
 # Intelligence Cloud SDK for TypeScript
 
-`@intelligence-cloud/sdk` 0.1.1. The partner API for Node.js 20+ and Next.js server code (route handlers, server actions).
+`@intelligence-cloud/sdk` 0.2.0. The partner API for Node.js 20+ and Next.js server code (route handlers, server actions).
 
-- **Customer lifecycle** (admin credentials): companies, locations, users, products, connectors, First Alert rules, Insights Hub, plus the Base Intelligence Seat workflows.
-- **Conversation intelligence** (frontline credentials): calls, transcripts, recording links, alerts, tasks, insights, and the After Call webhook.
+- **Customers** (administrator login): the account layer, `client.accounts`, creates and maintains a customer on Base User and Base Manager licenses, beside one method per API operation (companies, locations, users, products, connectors, First Alert rules, Insights Hub).
+- **Conversations** (a user's own login): the conversation layer, `client.conversations`, gives a signed-in person their own calls, tasks and alerts; `client.intelligence` reads calls, transcripts, recording links, alerts, tasks and insights; and the After Call and First Alert webhooks.
 
 Zero runtime dependencies (uses the global `fetch`). ESM and CommonJS builds with full types.
 
@@ -17,11 +17,11 @@ npm install @intelligence-cloud/sdk
 
 The package holds only the compiled SDK and pulls in no dependencies.
 
-Alternative, from the source download: it includes a packed build, `intelligence-cloud-sdk-0.1.1.tgz`.
+Alternative, from the source download: it includes a packed build, `intelligence-cloud-sdk-0.2.0.tgz`.
 
 ```bash
 unzip typescript.zip -d vendor-src          # creates vendor-src/typescript
-npm install ./vendor-src/typescript/intelligence-cloud-sdk-0.1.1.tgz    # from your project
+npm install ./vendor-src/typescript/intelligence-cloud-sdk-0.2.0.tgz    # from your project
 ```
 
 ```ts
@@ -39,10 +39,10 @@ Use one client per credential:
 
 | Client | Login | For |
 |---|---|---|
-| Admin (`IC_ADMIN_EMAIL`, `IC_ADMIN_PASSWORD` in the examples) | a reseller admin integration user | customer lifecycle |
-| Data (`IC_DATA_EMAIL`, `IC_DATA_PASSWORD` in the examples) | a frontline integration user mapped to the lines you need | calls, alerts, tasks, insights |
+| Admin (`IC_ADMIN_EMAIL`, `IC_ADMIN_PASSWORD` in the examples) | a reseller admin login (`reseller_admin`) | `client.accounts`, `client.companies`, `client.users`, … |
+| Data (`IC_DATA_EMAIL`, `IC_DATA_PASSWORD` in the examples) | a frontline login (`frontline_user`), a person's own or an integration user mapped to the lines you need | `client.conversations` and `client.intelligence` (calls, alerts, tasks, insights) |
 
-Admin logins get empty lists from the conversation-data endpoints by design. The intelligence helpers check the role once and throw `FrontlineRequiredError` instead of returning nothing.
+Admin logins get empty lists from the conversation-data endpoints by design. The intelligence helpers check the role once and throw `FrontlineRequiredError` instead of returning nothing; `client.conversations` throws `WrongLoginError`, and `client.accounts` throws it for a user login.
 
 ```ts
 const ic = new Client({
@@ -53,6 +53,8 @@ const ic = new Client({
   // tokenStore: new FileTokenStore("/var/lib/my-app/ic-tokens.json"),   (default: memory)
   // loginRateLimitWait: 60,                             (seconds to wait once on a sign-in 429; 0 throws at once)
   // keepUnknownFields: false,                           (true keeps fields the reference doesn't list yet)
+  // maskNumbers: true,                                  (client.conversations shows caller numbers as their last four digits; false shows them in full)
+  // appUrl: "https://app.intelligence.cloud",           (links on call and alert briefs; https only)
   // userAgent: "riverbend-bi-sync/1.0",
 });
 ```
@@ -205,10 +207,10 @@ The Next.js route handler in `examples/nextjs/app/api/ic-webhook/[token]/route.t
 
 Webhooks are how your integration hears about new calls and alerts: the After Call webhook for every call, the First Alert webhook for each alert as it fires. Subscribe to them; don't poll the API for new data.
 
-The First Alert webhook posts the alert that fired: the alert id, the rule, the location, the call and the time. Read only the alert id, answer 2xx at once, then fetch the alert and its call with a frontline integration user in Manager Alerts:
+The First Alert webhook posts the alert that fired: the alert id, the rule, the location, the call and the time. Read only the alert id, answer 2xx at once, then fetch the alert and its call with a frontline integration user in every alert group:
 
 ```ts
-const alertId = alertIdFrom(await request.text());   // see examples/nextjs/app/api/ic-alert-webhook/[token]/route.ts
+const alertId = alertIdFrom(await request.text());   // parseFirstAlertEvent(body).alertId; see examples/nextjs/app/api/ic-alert-webhook/[token]/route.ts
 if (alertId && !(await alertDedup.isDuplicate(alertId))) {  // a second Deduplicator, keyed on the alert id
   after(async () => {
     const alert = await ic.getAlert(alertId, { withCall: true });   // null when this login can't see it
@@ -225,59 +227,113 @@ for await (const a of ic.iterAlerts({ dateFrom: new Date(wentDown.getTime() - 30
 }
 ```
 
-## Quick start: Base Intelligence Seat (admin credentials)
+## Account layer: `client.accounts` (admin)
+
+A customer is one company with one or more **teams** (each a location in the API) and a **Management** location named `<Company> - Management`.
+
+- Each team has a connector to the phone system, five groups (Customer Threats, Upset Customers, Low Sentiment Calls, Insights Hub Access, Insights Hub Weekly Reports) and three alerts, each routed to its group: Customer Threat (priority high, sentiment below -20 and its phrases), Upset Customer (medium, below -20 and its phrases) and Low Sentiment (low, below -40).
+- Management has its own connector, which captures the managers' own lines, and the Insights Hub Weekly Reports group for the company-wide reports. It has no alerts.
+- A **Base User** has After Call on their own line at one team. A **Base Manager** has all three products, their own line at Management, every Base User line of the teams they run, and those teams' groups.
 
 ```ts
+import { Client, ConnectorSpec } from "@intelligence-cloud/sdk";
+
 const admin = new Client({ email: process.env.IC_ADMIN_EMAIL!, password: process.env.IC_ADMIN_PASSWORD! });
+const phoneSystem = ConnectorSpec.netsapiens("https://pbx.example.com/ns-api/v2", "riverbend.example.com", phoneSystemKey);
 
-const customer = await admin.provisionSeatCustomer({
-  // companyId: storedCompanyId,       pass the id from the first run on every re-run
-  companyName: "Northgate Dental",
-  primaryAdmin: { name: "Avery Chen", email: "avery.chen@example.com", phone: "+15555550150" },
-  location: { name: "Northgate Dental - Main", street: "12 Elm St", city: "Springfield", state: "IL", country: "United States", zipcode: "62704" },
-  threatPhrases,                       // provided by your Tresic contact
-  connector: { apiUrl: "https://pbx.example.com/ns-api/v2", domain: "northgate.example", apiKey: phoneSystemKey },
-  // mfaOff: true,                     only for a company that holds an integration user
-  // sso: { domain: "northgate.example.com" },   returns the DNS TXT record to publish
+const customer = await admin.accounts.createCustomer({
+  companyId: savedCompanyId,                 // null the first time; store customer.companyId and pass it on re-runs
+  companyName: "Riverbend Dental",
+  admin: { email: "pat.lee@example.com", firstName: "Pat", lastName: "Lee", phoneNumber: "+15555550100" },
+  team: { name: "Riverbend - Main", street: "1 River Rd", city: "Springfield", state: "IL", country: "US", zipcode: "62701", vertical: "<vertical id or key>" },
+  connector: phoneSystem,                    // used for the team and for Management
+  alerts: { customerThreat: { phrases: threatPhrases }, upsetCustomer: { phrases: upsetPhrases } },
+  mfaOff: true,                              // the company has an integration user
 });
+const team = customer.teams[0]!;
 
-// End users first: each line is mapped, then the invitation is emailed.
-await admin.addFrontlineUser(customer, { email: "front.desk@example.com", firstName: "Alex", lastName: "Kim" }, "2101");
-// The first manager switches the two alerts on, then gets the invitation.
-await admin.addManager(customer, { email: "office.manager@example.com", firstName: "Sam", lastName: "Ortiz" });
+await admin.accounts.addBaseUser(customer, { email: "sam.ortiz@example.com", firstName: "Sam", lastName: "Ortiz" }, { team, line: "2101" });
+await admin.accounts.addBaseManager(customer, { email: "dana.cho@example.com", firstName: "Dana", lastName: "Cho" }, { teams: [team], line: "2001" });
+await admin.accounts.activateAlerts(customer);   // once each team has a manager in its alert groups
 ```
 
-- Both alert rules are created **switched off**. `addManager` switches them on once the manager is set up (`activateAlerts: true`, the default). To switch them on yourself, pass `{ activateAlerts: false }` and call `activateSeatAlerts(customer)` when you are ready. Re-running `provisionSeatCustomer` never switches a rule off.
-- **Store the returned `companyId` and pass it on every re-run.** Without it, an existing company is reused only when both its name and its primary contact email match. A same-named company with another contact throws `ConflictError` (`code: "company_name_conflict"`) before anything is written: company names are not unique, and a new customer's users must never land in another customer's company.
-- Users are created **without** an invitation. The workflow maps their lines and sets their products and groups, and only then emails the invitation. If a mapping is refused, `ExtensionMappingError` is thrown and no invitation has been sent. Pass `sendInvitation: false` to invite later with `admin.users.resendInvitation(companyId, userId)`.
+Optional settings go in one options object as the last argument; names are the camelCase form of the field names in the other SDKs.
 
-The workflows are also on `admin.workflows`.
+- **Phrase lists come from you.** The SDK holds none; ask your Tresic contact for them. A customer can be created without them: Low Sentiment and every group are created, `customer.pending` lists `"customerThreat"` and `"upsetCustomer"`, and `setAlerts` creates those alerts when the lists arrive. `AlertSetting` sets `phrases` and `sentimentBelow` (a whole number from -100 to -1); leaving one out keeps what is there.
+- **Safe to re-run.** Every helper finds what exists before it writes; a second run with the same input writes nothing. A company is never adopted by its name alone: pass `companyId` from the first run. Without it, a same-named company is used only when its primary contact email is `admin.email`; otherwise `ConflictError` (`code: "company_name_conflict"`) is thrown before anything is written.
+- **Stops are reported.** A helper that fails part-way throws `AccountError` with `.step`, `.result` (so far) and `.cause`. Run it again with the same input to continue; `changeLicense` and `moveUser` also recognise a person they left part-way. A connector that does not become active stops `createCustomer`, `addTeam` and `setConnector` at the end, once everything else is built: `.step` is `"connectors"` and `.cause` is `ConnectorTimeoutError` or `ConnectorError` (with `stateReason`).
+- **Existing people keep their license.** `addBaseUser`, `addBaseManager` and `addIntegrationUser` refuse (`InvalidRequestError`, before any write) a person already set up with another license; use `changeLicense`.
+- **Alerts start switched off.** `activateAlerts` switches them on for every team. A team does not need a manager: its alerts then show in the app only, and it is listed under `noManager` with the alert groups that have none.
+- **One at a time.** The helpers for one customer run one at a time within a client (each waits for the one before it). Do not run them at the same time from several clients or processes: lists are read, merged and written back, and two writers lose each other's lines.
+- **Alert email is off** for every person the helpers create, managers included. People switch it on in their own settings.
+- **Insights Hub "monitor all numbers" stays off.** The helpers never switch it on and switch it off where they find it on.
+- **Nothing is deleted.** Companies, locations and people are deactivated; connectors are stopped.
+- **Invitations go last.** People are created without one; it is emailed once their products, groups and lines are in place (`invite: false` holds it back; `sendInvitations` sends it later).
+- **Connectors.** `new ConnectorSpec(type, config, { name, timeout })` takes the phone platform as the API names it and that platform's own settings; `ConnectorSpec.netsapiens(apiUrl, domain, apiKey)` is the shortcut for the documented one. Give the key in full each time: it is sent when a connector is created or repaired and is never kept or logged. Any setting whose name contains key, secret, token, password, passwd, pwd, credential or auth is hidden at any depth from `JSON.stringify`, `console.log` / `util.inspect` and `String()`; `spec.config` is for sending: copying it out (spread, `Object.entries`) exposes its values. Setting names `__proto__`, `constructor` and `prototype` are refused. A new connector is checked every 10 seconds until it settles (`active` or `connected`); its status is recorded on the team (`connectorStatus`, `connectorStateReason`). A re-run with a corrected key repairs a connector in `error`; it never creates a second one.
 
-| Workflow | Does |
-|---|---|
-| `provisionSeatCustomer(spec)` | Creates the company (MFA off only with `mfaOff`, read back to verify), turns on After Call, First Alert and Insights Hub, creates the single location, the groups "Manager Alerts" and "Insights Hub Access", the rules "Upset Customer" (sentiment below −40) and "Customer Threat" (threat phrases and sentiment below −20) routed to Manager Alerts, and Insights Hub access for the group. Optional connector and single sign-on domain claim. **Idempotent**: re-running finds the company by `companyId` (or by name and contact email), the location, groups and rules by name, and the connector by its phone-system domain (or name); it only creates what is missing, and brings existing rules back in line (Manager Alerts routing, current phrases). A connector found in `error`, `inactive` or with other settings gets the new settings and key, and is restarted. Both rules are created switched off and left off (see `addManager` and `activateSeatAlerts`). A connector that ends in `error` is recorded on the result (`connectorStatus`, `connectorStateReason`), not thrown. A deactivated company or location is an error unless `reactivate: true`. Returns every id, `created[]` and `existing[]` (`connector:updated` when the connector got new settings) |
-| `getSeatCustomer(companyId, { locationName? })` | Rebuilds the customer object (location, groups, rules, connector) by name |
-| `addFrontlineUser(customer, user, extension)` | End user, created without an invitation: After Call only, alert email off, their extension mapped, then the extension added to every manager and integration user, First Alert and Insights Hub, and last the invitation emailed. Needs a connector |
-| `addIntegrationUser(customer, user)` | Integration user (reads calls, alerts and insights for another system): created without an invitation, tagged `department: "integration"`, all three products, both groups, every alert email off, mapped to all lines; last the invitation emailed. Password sign-in only. Never counted as a seat or a manager, never switches alerts on |
-| `addManager(customer, user, { activateAlerts? = true })` | Manager, created without an invitation: After Call, First Alert and Insights Hub, both groups, alert email on, mapped to exactly the end-user lines at the location; then both alerts switched on, and last the invitation emailed. The manager's own phone line is not captured on the Seat: it is never mapped, nor added to First Alert or Insights Hub |
-| `activateSeatAlerts(customer)` | Switches on the Upset Customer and Customer Threat rules. Returns the ids it switched on |
-| `changeUserExtension(customer, userId, old, new)` | Moves a user's extension and re-syncs managers, integration users, First Alert and Insights Hub |
-| `removeUser(customer, userId, { keepExtensions? })` | In order: leaves every group, clears the number mapping, takes the user's line off managers, integration users, First Alert and Insights Hub (unless `keepExtensions`), then deactivates. Only an end user releases a line, and only one no other end user still holds; removing a manager, an integration user or any non-manager holding several lines leaves every line in place (`kind` says which). Products are left as they are |
-| `listFrontlineUsers(customer)` / `listManagers(customer)` / `listIntegrationUsers(customer)` | One page-through of the location's users. End user: After Call only. Manager: all three products. Integration user: `department: "integration"`, never in the other two lists |
-| `syncNumbers(customer, { dryRun? })` | Pushes the union of end-user lines (end users holding exactly one line) to managers, integration users, First Alert and Insights Hub; managers and integration users end up with exactly the lines (any other number on their mapping is removed); `dryRun` returns the diff only |
-| `offboardCustomer(customer, { deactivateCompany? = true })` | A customer leaves, in order: pause the After Call webhook, clear the First Alert webhook address, deactivate the connector (stops call capture), deactivate the integration users, deactivate the company. Safe to re-run. Ask your Tresic contact about the retention of the customer's data |
+| Helper | Does | Returns |
+|---|---|---|
+| `createCustomer(spec)` | Company with all three products, SSO domain claim (optional), first team and Management, connector on each (if given), groups, alerts (switched off), Insights Hub | `Customer` |
+| `getCustomer(companyId)` | Reads the layout back; a layout it does not recognise is listed in `pending` | `Customer` |
+| `addTeam(customer, team, connector, { alerts?, reactivate? })` | A further team with its connector, groups, alerts (copying the first team's phrases and levels unless `alerts` sets them) and Insights Hub | `Team` |
+| `setAlerts(customer, alerts, { team? })` | Phrases and sentiment levels on one team or all; alerts keep their on or off state | rule ids changed |
+| `setConnector(customer, connector, { team? })` | Attaches a phone system to the named team, or the first team and Management; refuses where an active one exists | `Team[]` |
+| `addBaseUser(customer, person, { team, line, invite? })` | After Call, their line on the team's connector, First Alert and Insights Hub lists and the team's managers | `Member` |
+| `addBaseManager(customer, person, { teams, line?, companyReports?, invite? })` | All three products on each team and Management, own line at Management, the teams' lines and groups; `companyReports: true` adds the company-wide reports group | `Member` |
+| `addIntegrationUser(customer, person, { invite? })` | A data-reading user across every team: password sign-in, tagged `department: "integration"`, every line | `Member` |
+| `changeLicense(customer, userId, to, { teams?, line? })` | `"base_manager"` or `"base_user"`, moving their own line between the team and Management | `Member` |
+| `moveUser(customer, userId, { fromTeam, toTeam })` | Moves a Base User's membership and line, or swaps one of a manager's teams; call history stays with the old team | `Member` |
+| `changeLine(customer, userId, old, new)` | A Base User's line: their mapping and the team's lists (a line another Base User still holds stays listed). A manager's own line at Management only | `Member` |
+| `removeUser(customer, userId, { keepLines? })` | Clears groups and lines, then deactivates; `notes` names teams left with no manager in an alert group (alerts are not changed) | summary |
+| `activateAlerts(customer, { team? })` | Switches alerts on where each alert group has a manager | `{ switchedOn, noManager }` (noManager: teams whose alert groups have no manager, with those groups) |
+| `sendInvitations(customer, { userIds? })` | Sends invitations not yet sent or expired; re-sends to `userIds` | user ids |
+| `listMembers(customer, { license?, team? })` | Everyone, with license (`base_user`, `base_manager`, `integration`, `other`), teams and lines | `Member[]` |
+| `licenseReport(customer)` | People by license and the number of teams (Management not counted) | counts and members |
+| `syncLines(customer, { dryRun? })` | Makes every line list match the people. Someone with After Call and one line who reads back as `other` keeps their line and is listed under `other` | changes |
+| `offboardCustomer(customer, { deactivateCompany? })` | Pauses webhooks, stops every connector, deactivates integration users and the company | summary |
 
-`customer` can be the object returned by `provisionSeatCustomer` / `getSeatCustomer`, or a company id. Add `excludeUserIds` / `excludeEmails` to the customer object to hide users from every workflow (they are never counted, never updated, and their lines don't count). `user` is `{ email, firstName, lastName, phoneNumber?, sendInvitation? (default true), authMethod?, idempotencyKey? }`. The result carries `invited` (this call emailed the invitation) and `alertsActivated` (rule ids this call switched on).
+Every helper that takes `customer` also takes a company id. `team` is a `Team`, its location id or its name. Lines need a **running** connector: a refused mapping throws `AccountError` whose `.cause` is `ExtensionMappingError`, and no invitation is sent. An extension belongs to one location only: a clash throws `ConflictError` with the message "Extension is already monitored at another location."
 
-The **Customer Threat phrases are provided by your Tresic contact**. `provisionSeatCustomer` needs them whenever it creates the Customer Threat rule and throws `FilterError` otherwise. `upsetCustomerRule(groupIds)` and `customerThreatRule(groupIds, phrases)` build the two rule bodies if you create rules yourself.
+A customer built with 0.1.x is not converted: `getCustomer` lists what its layout is missing in `pending`.
 
-Workflows find users by email, so a re-run carries on with the same user. When the API refuses a user's number mapping (connector not `active`, or an extension another location monitors), the workflow stops before touching managers, First Alert and Insights Hub and throws `ExtensionMappingError` (`userId`, `cause`). The user exists but has not been invited: fix the cause and run the workflow again. The re-run finds the user, finishes the setup and emails the invitation; it also re-sends the invitation to any user who has not accepted one yet. Any other failure part-way throws `WorkflowError` with `step` (the failing step), `partial` (ids done so far) and `cause` (the original error).
+## Conversation layer: `client.conversations` (user login)
 
-Notes:
-- Numbers are the extensions and DIDs from the customer's phone system. Read them there with your own key; the API cannot list them. Keep each extension at exactly one location.
-- User number mappings need the connector to be `active`. A 409 means the extension is already monitored at another location (`ConflictError.extensions` lists it).
-- Users are created with an `Idempotency-Key` and without an invitation; the workflow emails it last unless `sendInvitation: false`.
-- Manage integration users with `addIntegrationUser` (or tag them `department: "integration"`), so the Seat workflows never treat them as end users or managers.
+Sign in as the person. The platform decides what each call returns: a Base User gets their own calls, a Base Manager their teams'.
+
+```ts
+const me = new Client({ email: process.env.IC_USER_EMAIL!, password: process.env.IC_USER_PASSWORD! });
+
+for (const brief of await me.conversations.calls()) {       // today, newest first
+  console.log(String(brief));                                // CallBrief(id='…', when='…'): no content
+}
+const history = await me.conversations.callerHistory("5555550142", { limit: 5 });
+const detail = await me.conversations.brief(callId);         // summary, key points, tasks, sentiment, topics, alerts
+const tasks = await me.conversations.openTasks();
+const board = await me.conversations.teamView(teamId);       // for a manager: counts, alerts, open tasks, briefs
+```
+
+| Helper | Returns | Limits |
+|---|---|---|
+| `me()`, `teams()` | Who is signed in and the teams they can see. `me().lines` is `null`: the API gives a user login no way to read its own lines | |
+| `calls({ day?, since?, until?, team?, number?, search?, limit? = 50 })` | `CallBrief[]`, newest first; default today | window at most 31 days, `limit` at most 200 |
+| `brief(callId)` | One `CallBrief` with key points, tasks, topics and the alerts it raised (read from one page of that day's alerts, so a day with more than 100 alerts can miss some) | no transcript, no recording |
+| `transcript(callId)` | The transcript of one call | one call per request |
+| `recordingLink(callId)` | A `RecordingLink` that expires (`null` without a recording); the SDK never downloads the audio | |
+| `callerHistory(number, { limit? = 10 })` | Recent briefs for one caller (last 31 days) | `limit` at most 50 |
+| `openTasks({ due?, team? })` | Open tasks with the id of the call each came from | up to 200 |
+| `alerts({ since?, until?, team?, limit? = 50 })` | `AlertBrief[]` on this person's teams. `status` throws `InvalidRequestError` and `holder` is `null`: the API has no alert status or holder yet | as `calls` |
+| `alert(alertId)` | One alert with its call brief (`null` when this login cannot see it) | |
+| `teamView(team, { day?, since?, until? })` | Counts, alerts, open tasks and briefs for one team | as `calls` |
+| `topics({ since?, until?, team? })` | Topic volumes and rising topics (default last 7 days) | needs Insights Hub access |
+| `reference(callOrAlert)` | The id and its page in the app, to pass to another system in place of content | |
+| `parseFirstAlertEvent(payload)` | A `FirstAlertEvent` | |
+
+- **Caller numbers are masked** to their last four digits (`***0142`) unless the client was created with `maskNumbers: false`, also where a digit run of five or more appears in a name. Extensions are shown as they are.
+- **Links**: `CallBrief.link`, `AlertBrief.link` and `reference()` give the page in the app, `<app>/after-call-copilot/calls/<id>` or `<app>/first-alert-copilot/alerts/<id>`; they carry only the id. `<app>` is `https://app.intelligence.cloud` unless you pass your own address: `new Client({ …, appUrl: "https://…" })` (https only).
+- **Limits are checked before any request**: a longer window, a larger limit, `number` with `search`, or a date without a time zone offset throws `InvalidRequestError`. Dates are a `Date` or an RFC 3339 string with an offset; `day` is a `Date` (its local calendar day) or `"YYYY-MM-DD"`. "Today" and `day` are midnight to midnight in this machine's time zone, worked out for that date, daylight saving included.
+- `JSON.stringify` of a brief returns all its fields, so do not hand briefs to a JSON logger.
+- **Nothing is logged.** Printing a brief (`String()`, `console.log`) shows its id and time only. Keep summaries, names and numbers out of your own logs too.
+- An administrator login throws `WrongLoginError`. There is no helper that walks every call; for a bounded daily job use `client.intelligence.iterCalls`.
 
 ## Low-level methods
 
@@ -318,15 +374,15 @@ What the SDK does for you on these:
 - **Full-replacement writes** (`enabled_products`, `member_ids`, `group_ids`, rule triggers and groups, First Alert numbers and webhook URL, Insights Hub numbers and groups, user number mappings, user locations) have `add*` / `remove*` / `set*` helpers that read, merge, then write.
 - `users.createCompanyUser` always sends an `Idempotency-Key` (a new UUID per call unless you pass `{ idempotencyKey }`) and reuses it on retries. After a 422 it looks the user up by email and fixes the half-created user with PATCH.
 - Webhook test results and connector dry runs never carry the server's error text.
-- `connectors.createConnector`, `reactivateConnector` and `updateConnector` (when it reconnects) wait until the connector is `active`, and throw `ConnectorError` with `stateReason` (for example `invalid_permissions` for a key without the permissions the connector needs) when it lands in `error`. `deactivateConnector` waits for `inactive`. They check the status every 10 seconds for up to 10 minutes. Pass `{ wait: false }` to return at once, or `{ timeout, checkInterval }` in seconds.
+- `connectors.createConnector`, `reactivateConnector` and `updateConnector` (when it reconnects) wait until the connector is running (`active` or `connected`), and throw `ConnectorError` with `stateReason` (for example `invalid_permissions` for a key without the permissions the connector needs) when it lands in `error`. If it has not settled in time they throw `ConnectorTimeoutError`. `deactivateConnector` waits for `inactive`. They check the status every 10 seconds for up to 10 minutes. Pass `{ wait: false }` to return at once, or `{ timeout, checkInterval }` in seconds.
 - The connector dry run and the webhook tests return only `success` and the HTTP status.
-- `client.intelligence` and `client.workflows` hold the helpers above; the same methods are also on the client itself.
+- `client.intelligence` holds the read helpers; the same methods are also on the client itself. `client.accounts` and `client.conversations` are the two layers above.
 
 ## Filters and validation
 
 The API ignores parameters it doesn't know and returns unfiltered data. The SDK accepts only the documented filters and checks them **before** sending:
 
-- An unknown filter throws `FilterError`.
+- An unknown filter throws `InvalidRequestError` (`FilterError` is kept as an alias).
 - Dates: a `Date` or a full RFC 3339 timestamp, always sent as UTC. `2026-11-01` alone is refused; use `2026-11-01T00:00:00Z`. A `Date` passed as `dueOn` is sent as its local calendar date.
 - `numbers`: at most 25, stripped to digits; a North American number with its leading 1 is sent as the last 10 digits (`+1 555-555-0142` → `5555550142`), because some numbers are stored without the 1. `locationIds`: at most 50 (longer query strings are refused before they reach the API).
 - Enum values, UUIDs, page sizes (1–100) and required filters are checked.
@@ -341,12 +397,14 @@ IntelligenceCloudError
 │   ├── ConflictError        409 (extensions: the refused extensions on a number conflict; code company_name_conflict)
 │   ├── ValidationError      400, 422
 │   └── RateLimitError       429 after retries (retryAfter in seconds)
-├── FilterError              unsupported filter or value, raised before sending
-├── ConnectorError           connector ended in error (stateReason) or did not settle
-├── FrontlineRequiredError   conversation data requested with an admin login
-├── ExtensionMappingError    a workflow could not map a user's numbers (userId, cause)
-├── WorkflowError            a workflow stopped (step, partial, cause)
-└── WebhookPayloadError      body isn't a JSON object, or a malformed After Call event (400)
+├── InvalidRequestError      bad input, refused by the SDK before sending (FilterError is an alias)
+├── WrongLoginError          an account helper with a user login, or a conversation helper with an administrator login
+├── FrontlineRequiredError   conversation data requested with an admin login (client.intelligence)
+├── AccountError             an account helper stopped part-way (step, result, cause); run it again
+├── ConnectorError           connector ended in error (stateReason)
+├── ConnectorTimeoutError    a new connector did not settle in time
+├── ExtensionMappingError    a helper could not map a user's numbers (userId, cause)
+└── WebhookPayloadError      body isn't a JSON object, or a malformed After Call or First Alert event (400)
     └── PayloadTooLargeError body over 256 KB (413)
 ```
 
@@ -370,7 +428,7 @@ try {
 
 ## Secrets
 
-Never log access or refresh tokens, passwords, phone-system keys, webhook URLs or recording links. The SDK logs nothing and never returns the one-time sign-in link the API can include when a user is created.
+Never log access or refresh tokens, passwords, phone-system keys, webhook URLs or recording links. The SDK logs nothing and never returns the one-time sign-in link the API can include when a user is created. A connector's key is sent once and never kept: it is hidden from `JSON.stringify`, `console.log` and `String()` on `ConnectorSpec`, and it is not in any error message. A `RecordingLink` hides its URL the same way.
 
 ## Build from source
 

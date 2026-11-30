@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   Deduplicator,
-  FilterError,
+  InvalidRequestError,
   FrontlineRequiredError,
   isUnknownEvent,
   MAX_EVENT_BYTES,
@@ -38,14 +38,14 @@ describe("filters", () => {
     const { api, c } = frontline();
     await c.searchCalls({ phone: "+1 (555) 555-0142" });
     expect(q(api, "/calls").search).toBe("+1 (555) 555-0142");
-    await expect(c.searchCalls({ phone: "5550142", text: "loaner" })).rejects.toBeInstanceOf(FilterError);
+    await expect(c.searchCalls({ phone: "5550142", text: "loaner" })).rejects.toBeInstanceOf(InvalidRequestError);
   });
 
   it("refuses unknown filters before sending", async () => {
     const { api, c } = frontline();
     const before = api.calls.length;
     await expect(c.searchCalls({ direction: "inbound" } as never)).rejects.toThrow(/not a filter/);
-    await expect(c.calls.listCalls({ call_type: "inbound" } as never)).rejects.toBeInstanceOf(FilterError);
+    await expect(c.calls.listCalls({ call_type: "inbound" } as never)).rejects.toBeInstanceOf(InvalidRequestError);
     expect(api.calls.length).toBe(before);
   });
 
@@ -55,7 +55,7 @@ describe("filters", () => {
     expect(q(api, "/calls").date_from).toBe("2026-11-01T00:00:00Z");
     expect(q(api, "/calls").date_to).toBe("2026-11-08T06:00:00Z");
     await expect(c.searchCalls({ dateFrom: "2026-11-01" })).rejects.toThrow(/full timestamp/);
-    await expect(c.searchCalls({ dateFrom: "2026-11-01T00:00:00" })).rejects.toBeInstanceOf(FilterError);
+    await expect(c.searchCalls({ dateFrom: "2026-11-01T00:00:00" })).rejects.toBeInstanceOf(InvalidRequestError);
   });
 
   it("numbers: digits only, at most 25", async () => {
@@ -89,7 +89,7 @@ describe("filters", () => {
     const lists = api.calls.filter((x) => x.path.endsWith("/companies"));
     expect(lists[0]!.query).toEqual({ is_active: "true" });
     expect(lists[1]!.query).toEqual({ is_active: "false", limit: "5" });
-    await expect(c.companies.listCompanies(api.resellerId, { offset: 2 } as never)).rejects.toBeInstanceOf(FilterError);
+    await expect(c.companies.listCompanies(api.resellerId, { offset: 2 } as never)).rejects.toBeInstanceOf(InvalidRequestError);
     await expect(c.companies.listCompanies(api.resellerId, { limit: 500 })).rejects.toThrow(/at most 100/);
   });
 
@@ -134,7 +134,7 @@ describe("intelligence helpers", () => {
     const c = api.client();
     const loc = id();
     api.faConfig.set(loc, { webhook_url: null, connector_mappings: [{ id: id(), connector_id: "c1", connector_name: "x", monitored_numbers: ["2101"] }] });
-    await expect(c.setAfterCallWebhook(loc, "http://hooks.example.com/x")).rejects.toBeInstanceOf(FilterError);
+    await expect(c.setAfterCallWebhook(loc, "http://hooks.example.com/x")).rejects.toBeInstanceOf(InvalidRequestError);
     await c.setFirstAlertWebhook(loc, "https://hooks.example.com/alerts");
     expect(api.faConfig.get(loc)).toEqual({ webhook_url: "https://hooks.example.com/alerts", connector_mappings: [{ connector_id: "c1", monitored_numbers: ["2101"] }] });
     api.on("POST", "/locations/{l}/first-alert/config/test-webhook", () => ({ status: 200, body: { data: { success: false, status_code: 500, message: "upstream detail: 192.0.2.10 refused" } } }));
