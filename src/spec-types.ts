@@ -20,6 +20,19 @@ export interface QueryParamRule {
   };
 }
 
+/** The top-level rule for one value: JSON type(s), enum and format; for a list, the same for its items. */
+export interface ValueRule {
+  readonly type?: string | readonly string[];
+  readonly enum?: readonly unknown[];
+  readonly format?: string;
+  readonly items?: ValueRule;
+}
+
+export interface BodyRule {
+  readonly required: readonly string[];
+  readonly properties: { readonly [name: string]: ValueRule };
+}
+
 export interface OperationSpec {
   readonly method: string;
   readonly path: string;
@@ -31,6 +44,7 @@ export interface OperationSpec {
   readonly hasBody: boolean;
   readonly summary: string;
   readonly bodyRequired: boolean;
+  readonly body: BodyRule | null;
   readonly response: Shape | null;
 }
 

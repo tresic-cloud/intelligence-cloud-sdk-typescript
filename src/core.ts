@@ -8,6 +8,7 @@ import {
   EXTENSION_CONFLICT_MESSAGE,
   InvalidRequestError,
   MfaRequiredError,
+  NetworkError,
   NotFoundError,
   PasswordExpiredError,
   RateLimitError,
@@ -15,11 +16,13 @@ import {
   apiErrorText,
 } from "./errors.js";
 import { buildQuery } from "./filters.js";
+import { pathArg } from "./util.js";
+import { checkBody } from "./bodycheck.js";
 import { project, projectKeepingUnknown, RECORDING_FIELDS } from "./projection.js";
 import { MemoryTokenStore, type TokenStore, type Tokens } from "./tokens.js";
 
 export const DEFAULT_BASE_URL = "https://app.intelligence.cloud/api/v1";
-export const SDK_VERSION = "0.2.0";
+export const SDK_VERSION = "0.3.0";
 
 // ---------------------------------------------------------------- typing helpers
 type Camel<S extends string> = S extends `${infer A}_${infer B}` ? `${A}${Capitalize<Camel<B>>}` : S;
@@ -107,12 +110,19 @@ export interface ClientOptions {
    * alerts, tasks, insights) are always reduced to the documented fields.
    */
   keepUnknownFields?: boolean;
-  /** Sent as `User-Agent`. Default `intelligence-cloud-sdk-typescript/0.2.0`. */
+  /** Sent as `User-Agent`. Default `intelligence-cloud-sdk-typescript/0.3.0`. */
   userAgent?: string;
   /** A `fetch` implementation. Default: the global `fetch` (Node 20+, Next.js). Keep certificate verification on in any client you pass. */
   fetch?: typeof fetch;
-  /** @internal test hook */
+  /**
+   * Seconds one API request may take in all, sign-in or token renewal, every retry and every wait
+   * included. When the time left cannot cover the next wait the request stops at once. Default 120.
+   */
+  deadline?: number;
+  /** Replaces the wait (milliseconds). Default: a timer. For tests. */
   sleep?: (ms: number) => Promise<void>;
+  /** Replaces the clock that measures the deadline (milliseconds). Default: `performance.now`. For tests. */
+  clock?: () => number;
   /** @internal test hook */
   random?: () => number;
   /** @internal test hook */
@@ -141,6 +151,59 @@ const SUPPRESS_ERROR_TEXT = new Set<string>(["testConnector", "testAfterCallWebh
 const NUMBER_MAPPING_OPS = new Set<string>(["setUserNumberMappings", "updateUserAfterCallSettings"]);
 
 const LOGIN_RATE_LIMIT_WAIT_S = 60;
+const DEFAULT_DEADLINE_S = 120;
+const RETRY_METHODS = new Set(["GET", "PUT", "PATCH", "DELETE"]);
+
+/** The time budget of one API request: an absolute time on the client's clock (ms). */
+interface Budget {
+  at: number;
+}
+
+// Failures that mean the request never left this machine. Errno-style codes (ECONNREFUSED, ENETUNREACH,
+// EHOSTUNREACH, ETIMEDOUT, ...) also come from an established socket after the request was written, so
+// they count only when their `syscall` is `connect` or `getaddrinfo`. undici's own connect timeout, an
+// invalid URL and the TLS certificate refusals (the handshake precedes the request) always count.
+const NOT_SENT_ERRNO = new Set(["ENOTFOUND", "EAI_AGAIN", "EAI_FAIL", "EAI_NODATA", "ECONNREFUSED", "ENETUNREACH", "EHOSTUNREACH", "ETIMEDOUT"]);
+const NOT_SENT_ALWAYS = new Set([
+  "UND_ERR_CONNECT_TIMEOUT", "ERR_INVALID_URL", "ERR_INVALID_PROTOCOL", "ERR_UNSUPPORTED_PROTOCOL",
+  "CERT_HAS_EXPIRED", "DEPTH_ZERO_SELF_SIGNED_CERT", "SELF_SIGNED_CERT_IN_CHAIN", "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+  "UNABLE_TO_GET_ISSUER_CERT_LOCALLY", "ERR_TLS_CERT_ALTNAME_INVALID", "CERT_NOT_YET_VALID",
+]);
+const TIMEOUT_CODES = new Set(["UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT", "ETIMEDOUT"]);
+
+interface FailureEntry {
+  code: string;
+  syscall?: string;
+}
+
+function failureEntries(err: unknown, out: FailureEntry[] = [], depth = 0): FailureEntry[] {
+  if (!err || typeof err !== "object" || depth > 6) return out;
+  const e = err as { code?: unknown; syscall?: unknown; errors?: unknown; cause?: unknown };
+  const children = Array.isArray(e.errors) && e.errors.length > 0;
+  // an AggregateError (what `localhost` gives: one attempt per address) carries the code of its attempts but
+  // no syscall of its own: the attempts are judged, not the wrapper
+  if (typeof e.code === "string" && !children) out.push({ code: e.code, syscall: typeof e.syscall === "string" ? e.syscall : undefined });
+  if (children) for (const x of e.errors as unknown[]) failureEntries(x, out, depth + 1);
+  if (e.cause) failureEntries(e.cause, out, depth + 1);
+  return out;
+}
+
+const neverLeft = (f: FailureEntry): boolean =>
+  NOT_SENT_ALWAYS.has(f.code) || (NOT_SENT_ERRNO.has(f.code) && (f.syscall === "connect" || f.syscall === "getaddrinfo"));
+
+/**
+ * What a failed fetch means. `sent` is false only when every failure code found says the request never
+ * left (see NOT_SENT_CODES); with no code, or any other code, it may have left. A failure of the
+ * per-attempt abort timer is a timeout that may have left.
+ */
+export function classifyFetchFailure(err: unknown, aborted = false): { kind: "transport" | "timeout"; sent: boolean; detail: string } {
+  const entries = failureEntries(err);
+  const codes = entries.map((f) => f.code);
+  const name = err && typeof err === "object" ? String((err as { name?: unknown }).name ?? "Error") : "Error";
+  const timeout = aborted || name === "AbortError" || name === "TimeoutError" || codes.some((c) => TIMEOUT_CODES.has(c));
+  const sent = !(entries.length > 0 && entries.every(neverLeft));
+  return { kind: timeout ? "timeout" : "transport", sent, detail: codes[0] ?? (aborted ? "timed out" : name) };
+}
 const RENEW_MARGIN_MS = 30_000;
 /** A Retry-After longer than this (ms) is not waited on: the error is raised instead. */
 export const MAX_RETRY_AFTER_MS = 60_000;
@@ -181,6 +244,9 @@ export class Core {
   private readonly random: () => number;
   readonly now: () => number;
   private renewing: Promise<Tokens> | null = null;
+  private readonly clock: () => number;
+  private readonly deadlineMs: number;
+  private readonly spentRefresh = new Set<string>();
   /** Write requests (anything but GET) attempted by this client. Account helpers use it to tell a clean stop from a partial one. */
   writes = 0;
 
@@ -192,7 +258,13 @@ export class Core {
     this.email = opts.email;
     this.password = opts.password;
     this.store = opts.tokenStore ?? new MemoryTokenStore();
-    this.timeoutMs = (opts.timeout ?? 30) * 1000;
+    const timeout = opts.timeout ?? 30;
+    const deadline = opts.deadline ?? DEFAULT_DEADLINE_S;
+    if (typeof timeout !== "number" || !(timeout > 0)) throw new InvalidRequestError("timeout: a number of seconds above 0");
+    if (typeof deadline !== "number" || !(deadline > 0)) throw new InvalidRequestError("deadline: a number of seconds above 0");
+    this.timeoutMs = timeout * 1000;
+    this.deadlineMs = deadline * 1000;
+    this.clock = opts.clock ?? (() => performance.now());
     this.maxRetries = opts.maxRetries ?? 3;
     this.loginWaitS = opts.loginRateLimitWait ?? LOGIN_RATE_LIMIT_WAIT_S;
     this.keepUnknown = opts.keepUnknownFields ?? false;
@@ -211,6 +283,7 @@ export class Core {
     const op = OPERATIONS[operationId] as OperationSpec;
     const query = buildQuery(operationId, op.query, opts.query ?? {});
     const url = this.url(op, pathArgs, query);
+    if (op.hasBody) checkBody(operationId, op.body, opts.body); // the JSON types of the top-level fields: before any request
     if (op.method !== "GET") this.writes++;
     const res = await this.send(op.method, url, {
       body: op.hasBody ? opts.body ?? {} : undefined,
@@ -218,6 +291,7 @@ export class Core {
       idempotencyKey: opts.idempotencyKey,
       auth: true,
       operationId,
+      budget: this.newBudget(),
     });
     if (res.status < 200 || res.status >= 300) throw this.toError(res, operationId, op.hasBody ? opts.body : undefined);
     if (res.status === 204 || res.text === "") return undefined;
@@ -266,7 +340,7 @@ export class Core {
   async logout(): Promise<void> {
     const t = await this.store.get();
     if (t && t.accessToken) {
-      const res = await this.send("POST", `${this.baseUrl}/auth/logout`, { auth: true, operationId: "logout", body: {} });
+      const res = await this.send("POST", `${this.baseUrl}/auth/logout`, { auth: true, operationId: "logout", body: {}, budget: this.newBudget() });
       if (res.status >= 300 && res.status !== 401) throw this.toError(res, "logout");
     }
     await this.store.set(null);
@@ -277,11 +351,35 @@ export class Core {
     await this.store.set(null);
   }
 
+  // -------------------------------------------------------------- the deadline
+  private newBudget(): Budget {
+    return { at: this.clock() + this.deadlineMs };
+  }
+
+  private remainingS(b: Budget): number {
+    return (b.at - this.clock()) / 1000;
+  }
+
+  /** Sleep `seconds` if the deadline leaves room; otherwise return false without sleeping. */
+  private async wait(b: Budget, seconds: number): Promise<boolean> {
+    if (seconds > this.remainingS(b)) return false;
+    await this.sleep(seconds * 1000);
+    return true;
+  }
+
+  /** Seconds to wait before the next try, or null when Retry-After asks for more than 60 seconds. */
+  private backoff(attempt: number, retryAfter: string | null | undefined): number | null {
+    const w = parseRetryAfter(retryAfter);
+    if (w !== null) return w > MAX_RETRY_AFTER_MS / 1000 ? null : w;
+    const base = Math.min(8, 0.5 * 2 ** attempt);
+    return base + this.random() * (base / 2);
+  }
+
   // -------------------------------------------------------------- auth
-  private async accessToken(): Promise<string> {
+  private async accessToken(b: Budget): Promise<string> {
     const t = await this.store.get();
-    if (!t || !t.accessToken) return (await this.renew(null)).accessToken;
-    if (t.expiresAt - this.now() < RENEW_MARGIN_MS) return (await this.renew(t.accessToken)).accessToken;
+    if (!t || !t.accessToken) return (await this.renew(null, b)).accessToken;
+    if (t.expiresAt - this.now() < RENEW_MARGIN_MS) return (await this.renew(t.accessToken, b)).accessToken;
     return t.accessToken;
   }
 
@@ -290,7 +388,7 @@ export class Core {
    * `failed` is the access token that was rejected (null = none yet); if another caller has
    * already replaced it, the new tokens are reused.
    */
-  private renew(failed: string | null): Promise<Tokens> {
+  private renew(failed: string | null, b: Budget): Promise<Tokens> {
     if (this.renewing) return this.renewing;
     const work = async (): Promise<Tokens> => {
       // inside the store's lock (when it has one): another process may already have renewed
@@ -298,21 +396,21 @@ export class Core {
       if (cur && cur.accessToken && cur.accessToken !== failed && cur.expiresAt - this.now() >= RENEW_MARGIN_MS) {
         return cur;
       }
-      if (cur && cur.refreshToken) {
+      if (cur && cur.refreshToken && !this.spentRefresh.has(cur.refreshToken)) {
         const spent = cur.refreshToken;
         // a refresh token is single use: mark it spent before it leaves the process
         await this.store.set({ ...cur, refreshToken: "" });
         let fresh: Tokens | null;
         try {
-          fresh = await this.refreshWith(spent);
+          fresh = await this.refreshWith(spent, b);
         } catch (err) {
-          // rate limited: the token was never used, so put it back for the next try
+          // rate limited for good: the token was never used, so put it back for the next try
           if (err instanceof RateLimitError) await this.store.set(cur);
           throw err;
         }
         if (fresh) return fresh;
       }
-      return await this.login();
+      return await this.login(b);
     };
     this.renewing = (async () => {
       try {
@@ -325,49 +423,73 @@ export class Core {
   }
 
   /**
-   * Swap a refresh token for a new pair. On 429 the same token is tried again after a wait (it was
-   * not used); a sign-in is never attempted for a rate-limited refresh. Returns null when the token
-   * is refused (spent, expired or revoked), so the caller signs in again.
+   * Swap a refresh token for a new pair. A refresh token is used once, and sending a used one ends every
+   * session of the login. It is sent again only after a 429 (the server did not use it) or after a
+   * failure where the request provably never left this machine. After a 5xx, a failure after the
+   * request left, or an unreadable answer it is never sent again: this returns null and the caller
+   * signs in instead.
    */
-  private async refreshWith(refreshToken: string): Promise<Tokens | null> {
-    for (let attempt = 0; ; attempt++) {
-      const res = await this.send("POST", `${this.baseUrl}/auth/refresh`, {
-        body: { refresh_token: refreshToken },
-        auth: false,
-        operationId: "refresh",
-        noRetry: true,
-      });
-      if (res.status === 429) {
-        const ra = retryAfterMs(res.headers);
-        if (attempt >= this.maxRetries || (ra !== null && ra > MAX_RETRY_AFTER_MS)) throw this.toError(res, "refresh");
-        await this.sleep(this.backoff(attempt + 1, ra));
-        continue;
+  private async refreshWith(refreshToken: string, b: Budget): Promise<Tokens | null> {
+    let attempt = 0;
+    let res: RawResponse | null;
+    for (;;) {
+      try {
+        res = await this.send("POST", `${this.baseUrl}/auth/refresh`, {
+          body: { refresh_token: refreshToken },
+          auth: false,
+          operationId: "refresh",
+          budget: b,
+          retry429: false,
+          retryFailures: true,
+          onlyUnsent: true,
+        });
+      } catch (err) {
+        if (!(err instanceof NetworkError)) throw err;
+        res = null;
       }
-      if (res.status !== 200) return null;
-      return this.saveTokens(res.json);
+      if (res === null || res.status !== 429) break;
+      const wait = this.backoff(attempt, res.headers.get("retry-after"));
+      if (attempt >= this.maxRetries || wait === null || !(await this.wait(b, wait))) throw this.toError(res, "refresh");
+      attempt++;
     }
+    this.spentRefresh.add(refreshToken);
+    if (res && res.status === 200) {
+      const j = res.json as Record<string, unknown> | null;
+      if (j && typeof j.access_token === "string" && typeof j.refresh_token === "string") return this.saveTokens(j);
+    }
+    return null;
   }
 
-  private async login(): Promise<Tokens> {
+  private async login(b: Budget): Promise<Tokens> {
     let waited = false;
+    let res: RawResponse;
     for (;;) {
-      const res = await this.send("POST", `${this.baseUrl}/auth/login`, {
+      res = await this.send("POST", `${this.baseUrl}/auth/login`, {
         body: { email: this.email, password: this.password },
         auth: false,
         operationId: "login",
-        noRetry: true,
+        budget: b,
+        retry429: false,
+        retryFailures: true,
+        networkUnsentOnly: true,
       });
       if (res.status === 429 && !waited && this.loginWaitS > 0) {
-        waited = true;
-        await this.sleep(this.loginWaitS * 1000);
-        continue;
+        // wait once, but only when the server's Retry-After fits the configured wait: a longer one fails
+        // at once with RateLimitError.retryAfter instead of blocking first
+        const ra = retryAfterMs(res.headers);
+        if (ra === null || ra / 1000 <= this.loginWaitS) {
+          waited = true;
+          if (!(await this.wait(b, ra !== null ? ra / 1000 : this.loginWaitS))) break;
+          continue;
+        }
       }
-      if (res.status !== 200) throw this.toError(res, "login");
-      const body = res.json as Record<string, unknown> | null;
-      if (body && body.status === "mfa_required") throw new MfaRequiredError();
-      if (body && body.password_expired === true) throw new PasswordExpiredError();
-      return this.saveTokens(body);
+      break;
     }
+    if (res.status !== 200) throw this.toError(res, "login");
+    const body = res.json as Record<string, unknown> | null;
+    if (body && body.status === "mfa_required") throw new MfaRequiredError();
+    if (body && body.password_expired === true) throw new PasswordExpiredError();
+    return this.saveTokens(body);
   }
 
   private async saveTokens(body: unknown): Promise<Tokens> {
@@ -389,16 +511,20 @@ export class Core {
   private url(op: OperationSpec, pathArgs: string[], query: Record<string, string>): string {
     let i = 0;
     const path = op.path.replace(/\{([^}]+)\}/g, (_, name: string) => {
-      const v = pathArgs[i++];
-      if (typeof v !== "string" || v.trim() === "") {
-        throw new TypeError(`Missing path parameter "${name}".`);
-      }
-      return encodeURIComponent(v);
+      return encodeURIComponent(pathArg(pathArgs[i++], `path parameter "${name}"`));
     });
     const qs = new URLSearchParams(query).toString();
     return `${this.baseUrl}${path}${qs ? `?${qs}` : ""}`;
   }
 
+  /**
+   * Send with the retry policy (README "Retries"). Network failures and 5xx are retried up to
+   * `maxRetries` with backoff for idempotent requests (reads, updates, deletes, user create with its
+   * idempotency key) and for sign-in and token renewal (`retryFailures`; renewal retries a network
+   * failure only when the request never left, `onlyUnsent`, so a refresh token is never sent twice).
+   * 429 honours Retry-After up to 60 seconds; a longer one is returned at once. The deadline caps the
+   * whole call, sign-in and renewal included.
+   */
   private async send(
     method: string,
     url: string,
@@ -408,13 +534,19 @@ export class Core {
       idempotencyKey?: string;
       auth: boolean;
       operationId: string;
-      noRetry?: boolean;
+      budget: Budget;
+      retry429?: boolean;
+      retryFailures?: boolean;
+      onlyUnsent?: boolean;
+      /** Retry a network failure only when the request provably never left (a 5xx is still retried). */
+      networkUnsentOnly?: boolean;
     },
   ): Promise<RawResponse> {
+    let idempotent = RETRY_METHODS.has(method) || Boolean(o.idempotencyKey);
+    if (o.retryFailures !== undefined) idempotent = o.retryFailures;
+    const retry429 = o.retry429 ?? true;
     let attempt = 0;
-    let authRetried = false;
-    // POST is only retried on 5xx when the server can de-duplicate it (Idempotency-Key)
-    const safeToRepeat = method !== "POST" || Boolean(o.idempotencyKey);
+    let refreshed = false;
     for (;;) {
       const headers: Record<string, string> = {
         Accept: "application/json",
@@ -426,36 +558,43 @@ export class Core {
       if (attempt > 0 && o.idempotencyKey) headers["Accept-Encoding"] = "identity";
       let token: string | null = null;
       if (o.auth) {
-        token = await this.accessToken();
+        token = await this.accessToken(o.budget);
         headers.Authorization = `Bearer ${token}`;
       }
 
       let res: RawResponse;
       try {
-        res = await this.fetchOnce(method, url, headers, o.body);
+        res = await this.fetchOnce(method, url, headers, o.body, o.budget);
       } catch (err) {
-        if (!o.noRetry && safeToRepeat && attempt < this.maxRetries) {
+        if (
+          err instanceof NetworkError &&
+          err.kind !== "decoding" &&
+          idempotent &&
+          attempt < this.maxRetries &&
+          !((o.onlyUnsent || o.networkUnsentOnly) && err.requestSent)
+        ) {
+          if (!(await this.wait(o.budget, this.backoff(attempt, null) ?? 0))) {
+            throw new NetworkError("timeout", "deadline reached", err.requestSent);
+          }
           attempt++;
-          await this.sleep(this.backoff(attempt, null));
           continue;
         }
         throw err;
       }
 
-      if (res.status === 401 && o.auth && !authRetried) {
-        authRetried = true;
-        await this.renew(token);
+      if (res.status === 401 && o.auth && !refreshed) {
+        refreshed = true;
+        await this.renew(token, o.budget);
         continue;
       }
-      if (!o.noRetry && attempt < this.maxRetries) {
-        const retriable = res.status === 429 || (res.status >= 500 && safeToRepeat);
-        const ra = retryAfterMs(res.headers);
-        // a wait longer than 60 seconds is not slept on: the error goes back to the caller
-        if (retriable && (ra === null || ra <= MAX_RETRY_AFTER_MS)) {
-          attempt++;
-          await this.sleep(this.backoff(attempt, ra));
-          continue;
-        }
+      // onlyUnsent (token renewal): a 5xx may come after the server used the request, so never resend
+      const retryable = (res.status === 429 && retry429) || (res.status >= 500 && idempotent && !o.onlyUnsent);
+      if (retryable && attempt < this.maxRetries) {
+        const wait = this.backoff(attempt, res.headers?.get?.("retry-after"));
+        // Retry-After above the limit, or past the deadline: fail now, never wait first
+        if (wait === null || !(await this.wait(o.budget, wait))) return res;
+        attempt++;
+        continue;
       }
       return res;
     }
@@ -466,19 +605,35 @@ export class Core {
     url: string,
     headers: Record<string, string>,
     body: unknown,
+    budget: Budget,
   ): Promise<RawResponse> {
+    const remaining = this.remainingS(budget);
+    if (remaining < 0.005) throw new NetworkError("timeout", "deadline reached", false); // too little time to send
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), this.timeoutMs);
+    const timer = setTimeout(() => ctrl.abort(), Math.min(this.timeoutMs, remaining * 1000));
+    let r: Response;
     try {
-      const r = await this.fetchImpl(url, {
-        method,
-        headers,
-        body: body === undefined ? undefined : JSON.stringify(body),
-        signal: ctrl.signal,
-        redirect: "manual",
-        cache: "no-store",
-      } as RequestInit);
-      const text = await r.text();
+      try {
+        r = await this.fetchImpl(url, {
+          method,
+          headers,
+          body: body === undefined ? undefined : JSON.stringify(body),
+          signal: ctrl.signal,
+          redirect: "manual",
+          cache: "no-store",
+        } as RequestInit);
+      } catch (err) {
+        // thrown outside this block, so the underlying error (it can hold the request) is not kept
+        const f = classifyFetchFailure(err, ctrl.signal.aborted);
+        throw new NetworkError(f.kind, f.detail, f.sent);
+      }
+      let text: string;
+      try {
+        text = await r.text();
+      } catch (err) {
+        const f = classifyFetchFailure(err, ctrl.signal.aborted);
+        throw new NetworkError(f.kind === "timeout" ? "timeout" : "decoding", f.detail, true);
+      }
       let json: unknown = null;
       if (text) {
         try {
@@ -488,20 +643,9 @@ export class Core {
         }
       }
       return { status: r.status, headers: r.headers, json, text };
-    } catch (err) {
-      const aborted = (err as { name?: string })?.name === "AbortError";
-      throw new ApiError(0, aborted ? "timeout" : "network_error", aborted ? "Request timed out." : "Network error.", {
-        cause: err,
-      });
     } finally {
       clearTimeout(timer);
     }
-  }
-
-  private backoff(attempt: number, retryAfter: number | null): number {
-    const base = Math.min(8000, 500 * 2 ** (attempt - 1));
-    const jittered = base / 2 + this.random() * (base / 2);
-    return Math.max(jittered, retryAfter ?? 0);
   }
 
   // -------------------------------------------------------------- errors
@@ -608,13 +752,15 @@ function str(v: unknown): string | null {
   return typeof v === "string" && v !== "" ? v : null;
 }
 
+/** Retry-After in seconds: only `[0-9]{1,9}(.[0-9]+)?` counts; anything else (a date, a sign, an exponent, a huge number) is absent. */
+export function parseRetryAfter(value: string | null | undefined): number | null {
+  if (typeof value !== "string" || !/^[0-9]{1,9}(\.[0-9]+)?$/.test(value)) return null;
+  return Number(value);
+}
+
 function retryAfterMs(h: Headers | undefined): number | null {
-  const v = h?.get?.("retry-after");
-  if (!v) return null;
-  const n = Number(v);
-  if (Number.isFinite(n)) return Math.max(0, n * 1000);
-  const t = Date.parse(v);
-  return Number.isFinite(t) ? Math.max(0, t - Date.now()) : null;
+  const s = parseRetryAfter(h?.get?.("retry-after"));
+  return s === null ? null : s * 1000;
 }
 
 function secondsOrNull(ms: number | null): number | null {

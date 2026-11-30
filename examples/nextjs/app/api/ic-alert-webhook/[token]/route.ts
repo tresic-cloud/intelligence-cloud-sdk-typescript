@@ -3,55 +3,50 @@
 // Register the URL as the location's First Alert webhook, with a long random token in the path
 // (never in a query string):
 //   https://portal.example.com/api/ic-alert-webhook/<IC_ALERT_WEBHOOK_TOKEN>
-// with admin.setFirstAlertWebhook(locationId, url). Deliveries are not signed: the unguessable
-// URL is the secret. HTTPS only. Keep the path out of your proxy, CDN and APM logs.
+// with admin.intelligence.setFirstAlertWebhook(locationId, url). Deliveries are not signed: the
+// unguessable URL is the secret. HTTPS only. Keep the path out of your proxy, CDN and APM logs.
 //
-// The receiver reads only the alert id from the request, answers at once, and then fetches the
-// alert and its call with the frontline integration user (a member of Manager Alerts).
+// The First Alert payload is not final: the parser reads the alert id (letters, digits, "-" and "_") and
+// keeps the whole payload on event.raw. The receiver queues the alert id durably, remembers the delivery,
+// answers at once, and then fetches the alert and its call with a login that is in every alert group.
 import { after } from "next/server";
-import { Deduplicator, MAX_EVENT_BYTES } from "@intelligence-cloud/sdk";
+import { Deduplicator, MAX_EVENT_BYTES, parseFirstAlertEvent, PayloadTooLargeError, WebhookPayloadError } from "@intelligence-cloud/sdk";
 import { ic } from "@/lib/ic";
 import { configuredToken, tokenMatches } from "@/lib/webhook-token";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-
 // Per-process. With several instances, pass a shared store: new Deduplicator({ store: mySharedStore }).
 const alertDedup = new Deduplicator();
-
-/** The alert id from a First Alert delivery, or null. Reads nothing else from the request. */
-function alertIdFrom(body: string): string | null {
-  let data: unknown;
-  try {
-    data = JSON.parse(body);
-  } catch {
-    return null;
-  }
-  if (!data || typeof data !== "object" || Array.isArray(data)) return null;
-  const d = data as Record<string, unknown>;
-  const nested = d.alert && typeof d.alert === "object" ? (d.alert as Record<string, unknown>) : {};
-  for (const v of [d.alert_id, nested.id, d.id]) {
-    if (typeof v === "string" && UUID.test(v.trim().toLowerCase())) return v.trim().toLowerCase();
-  }
-  return null;
-}
 
 export async function POST(request: Request, { params }: { params: Promise<{ token: string }> }) {
   const want = configuredToken("IC_ALERT_WEBHOOK_TOKEN");
   if (!want) return new Response(null, { status: 503 });
   if (!tokenMatches((await params).token, want)) return new Response(null, { status: 404 });
   if (Number(request.headers.get("content-length") ?? 0) > MAX_EVENT_BYTES) return new Response(null, { status: 413 });
-  const body = await request.text();
-  if (Buffer.byteLength(body) > MAX_EVENT_BYTES) return new Response(null, { status: 413 });
-  const alertId = alertIdFrom(body);
-  if (!alertId) return new Response(null, { status: 204 }); // no alert id: acknowledge, ignore
-  if (!(await alertDedup.isDuplicate(alertId))) {
-    // Answer within 2 seconds; fetch the alert after the response is sent.
-    after(() => handleAlert(alertId));
+  let event;
+  try {
+    event = parseFirstAlertEvent(await request.text());
+  } catch (err) {
+    if (err instanceof PayloadTooLargeError) return new Response(null, { status: 413 });
+    if (err instanceof WebhookPayloadError) return new Response(null, { status: 204 }); // no valid alert id: acknowledge, ignore
+    throw err;
   }
+  if (await alertDedup.seen(event)) return new Response(null, { status: 204 });
+  try {
+    await queueAlert(event.alertId); // durable, keyed on the alert id
+  } catch {
+    return new Response(null, { status: 503 }); // not remembered: the sender's retry is processed
+  }
+  await alertDedup.remember(event); // after the write
+  // Answer within 2 seconds; fetch the alert after the response is sent.
+  after(() => handleAlert(event.alertId));
   return new Response(null, { status: 204 });
+}
+
+async function queueAlert(_alertId: string) {
+  // your durable queue or table, keyed on the alert id
 }
 
 async function handleAlert(alertId: string) {

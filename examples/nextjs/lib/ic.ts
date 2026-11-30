@@ -8,8 +8,8 @@ const globalForIc = globalThis as unknown as { icClient?: Client };
 export const ic =
   globalForIc.icClient ??
   new Client({
-    email: process.env.IC_DATA_EMAIL!,
-    password: process.env.IC_DATA_PASSWORD!,
+    email: process.env.IC_USER_EMAIL!,
+    password: process.env.IC_USER_PASSWORD!,
     userAgent: "riverbend-portal/1.0",
   });
 

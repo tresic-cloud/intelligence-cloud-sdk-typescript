@@ -260,7 +260,9 @@ export class Client {
       o: { timeout?: number; checkInterval?: number; raiseOnError?: boolean } = {},
     ): Promise<ConnectorData> => {
       const start = c.now();
-      const deadline = start + (o.timeout ?? 600) * 1000;
+      const timeout = o.timeout ?? 600;
+      const interval = o.checkInterval ?? 10;
+      let checks = 0;
       for (;;) {
         const conn = ((await connectors.getConnector(locationId, connectorId)).data ?? {}) as ConnectorData;
         const st = conn.status ?? null;
@@ -268,10 +270,12 @@ export class Client {
           throw new ConnectorError(conn as Record<string, unknown>);
         }
         if (st && final.includes(st)) return conn;
-        if (c.now() >= deadline) {
-          throw new ConnectorTimeoutError(conn as Record<string, unknown>, (c.now() - start) / 1000);
-        }
-        await c.sleep((o.checkInterval ?? 10) * 1000);
+        // the time waited: the clock, or the check intervals slept so far when sleep is replaced (tests,
+        // the testing module), whichever is longer
+        const waited = Math.max((c.now() - start) / 1000, checks * interval);
+        if (waited >= timeout) throw new ConnectorTimeoutError(conn as Record<string, unknown>, waited);
+        await c.sleep(interval * 1000);
+        checks++;
       }
     };
     const settle = async (locationId: string, first: ResponseOf<"getConnector">, final: string[], o: ConnectorWaitOptions, raiseOnError = true) => {

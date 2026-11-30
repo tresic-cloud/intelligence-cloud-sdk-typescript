@@ -91,6 +91,28 @@ function param(p) {
   return out;
 }
 
+// The top-level rules of a request body, for the testing module's strict mode: required fields and, per
+// field, the JSON type, enum and format and (for a list) the same for its items. Nested objects are not
+// described. The spec lists only `netsapiens` as a connector type, so strict mode refuses any other type.
+function valueRule(s0, withItems) {
+  const s = deref(s0 ?? {});
+  const out = {};
+  const t = s.type;
+  if (t) out.type = t;
+  if (s.enum) out.enum = s.enum;
+  if (s.format) out.format = s.format;
+  if (withItems && s.items) out.items = valueRule(s.items, false);
+  return out;
+}
+function bodyRule(requestBody) {
+  const schema = requestBody?.content?.["application/json"]?.schema;
+  if (!schema) return null;
+  const s = deref(schema);
+  const props = {};
+  for (const [k, v] of Object.entries(s.properties ?? {})) props[k] = valueRule(v, true);
+  return { required: s.required ?? [], properties: props };
+}
+
 // ---------------------------------------------------------------- operations
 const operations = {};
 for (const [path, item] of Object.entries(doc.paths)) {
@@ -115,6 +137,7 @@ for (const [path, item] of Object.entries(doc.paths)) {
       headers: params.filter((p) => p.in === "header").map((p) => p.name),
       hasBody: Boolean(op.requestBody),
       bodyRequired: Boolean(op.requestBody?.required),
+      body: bodyRule(deref(op.requestBody ?? {})),
       response: success.length ? mergeShapes(success) : null,
       summary: op.summary ?? "",
     };

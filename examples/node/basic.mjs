@@ -1,9 +1,9 @@
 // Plain Node 20+ example. Run from the SDK folder after `npm run build`:
-//   IC_DATA_EMAIL=... IC_DATA_PASSWORD=... node examples/node/basic.mjs
+//   IC_USER_EMAIL=... IC_USER_PASSWORD=... node examples/node/basic.mjs
 // Use a frontline integration user (MFA off for its company). Prints counts, not call content.
 import { Client, FrontlineRequiredError } from "../../dist/index.js";
 
-const ic = new Client({ email: process.env.IC_DATA_EMAIL, password: process.env.IC_DATA_PASSWORD, userAgent: "riverbend-bi-sync/1.0" });
+const ic = new Client({ email: process.env.IC_USER_EMAIL, password: process.env.IC_USER_PASSWORD, userAgent: "riverbend-bi-sync/1.0" });
 
 try {
   const me = await ic.requireFrontline();

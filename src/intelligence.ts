@@ -2,6 +2,9 @@ import type { Client } from "./client.js";
 import type { Page } from "./core.js";
 import { InvalidRequestError, FrontlineRequiredError } from "./errors.js";
 import type { components } from "./generated/openapi.js";
+import { OPERATIONS, type OperationId } from "./generated/spec.js";
+import { buildQuery } from "./filters.js";
+import { pathArg } from "./util.js";
 
 type S = components["schemas"];
 export type Me = NonNullable<S["Me"]["data"]>;
@@ -192,6 +195,18 @@ export class Intelligence {
     return this.roleCheck;
   }
 
+  /** Checks a query against the operation's published filters, before the role check or any request. */
+  private check(operationId: OperationId, query: Record<string, unknown>): void {
+    for (const key of ["search", "keyword", "topic"]) {
+      const v = query[key];
+      if (typeof v === "string" && v.length > 200) throw new InvalidRequestError(`${key}: at most 200 characters`);
+    }
+    if (Array.isArray(query.numbers) && query.numbers.some((n) => typeof n === "string" && n.length > 200)) {
+      throw new InvalidRequestError("numbers: at most 200 characters each");
+    }
+    buildQuery(operationId, OPERATIONS[operationId].query, query);
+  }
+
   private async frontline(): Promise<void> {
     if (this.checkRole) await this.requireFrontline();
   }
@@ -220,6 +235,7 @@ export class Intelligence {
   /** One page of calls, newest first, with totals for the whole filter in `summary`. */
   async searchCalls(filters: CallSearch = {}): Promise<CallsPage> {
     const q = this.callQuery(filters);
+    this.check("listCalls", q);
     await this.frontline();
     const page = await this.c.calls.listCalls(q as never);
     return { ...page, summary: page.raw.data?.summary ?? {} };
@@ -229,18 +245,21 @@ export class Intelligence {
   async *iterCalls(filters: IterOpts<CallSearch> = {}): AsyncGenerator<CallListItem> {
     const { maxItems, ...f } = filters;
     const q = this.callQuery(f);
+    this.check("listCalls", q);
     await this.frontline();
     yield* this.c.calls.iterCalls({ ...(q as object), maxItems } as never);
   }
 
   /** Full detail of one call. NotFoundError when the call is outside this login's view. */
   async getCall(callId: string): Promise<CallDetail> {
+    pathArg(callId, "callId");
     await this.frontline();
     return ((await this.c.calls.getCall(callId)).data ?? {}) as CallDetail;
   }
 
   /** Transcript lines in order ("Speaker 1" … "Speaker N"; `name` when known). */
   async getTranscript(callId: string): Promise<TranscriptLine[]> {
+    pathArg(callId, "callId");
     await this.frontline();
     return (await this.c.calls.getCallTranscript(callId)).data?.transcript ?? [];
   }
@@ -253,6 +272,7 @@ export class Intelligence {
    * no recording.
    */
   async getRecordingUrl(callId: string): Promise<RecordingLink> {
+    pathArg(callId, "callId");
     const call = await this.getCall(callId);
     const v = (call as { vcon?: { recording_url?: string | null; recording_url_expires_at?: string | null } }).vcon;
     return new RecordingLink(v?.recording_url ?? null, v?.recording_url_expires_at ?? null);
@@ -279,6 +299,7 @@ export class Intelligence {
   /** One page of First Alert hits, newest first. `total` counts every match. */
   async searchAlerts(filters: AlertSearch = {}): Promise<Page<Alert>> {
     const q = this.alertQuery(filters);
+    this.check("listAlerts", q);
     await this.frontline();
     return this.c.alerts.listAlerts(q as never);
   }
@@ -286,6 +307,7 @@ export class Intelligence {
   async *iterAlerts(filters: IterOpts<AlertSearch> = {}): AsyncGenerator<Alert> {
     const { maxItems, ...f } = filters;
     const q = this.alertQuery(f);
+    this.check("listAlerts", q);
     await this.frontline();
     yield* this.c.alerts.iterAlerts({ ...(q as object), maxItems } as never);
   }
@@ -295,6 +317,7 @@ export class Intelligence {
    * Returns null when the alert is not visible. With `withCall: true` the call detail is added as `call`.
    */
   async getAlert(alertId: string, options: { withCall?: boolean } = {}): Promise<(Alert & { call?: CallDetail }) | null> {
+    if (typeof alertId !== "string") throw new InvalidRequestError("alertId must be a UUID.");
     const id = alertId.trim().toLowerCase();
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id)) {
       throw new InvalidRequestError("alertId must be a UUID.");
@@ -311,6 +334,7 @@ export class Intelligence {
     filters: { dateFrom?: Date | string; dateTo?: Date | string; locationIds?: string[]; companyId?: string } = {},
   ): Promise<AlertsDashboard> {
     only(filters, ["dateFrom", "dateTo", "locationIds", "companyId"], "getAlertsDashboard");
+    this.check("getAlertsDashboard", renameLocationIds(filters));
     await this.frontline();
     return ((await this.c.alerts.getAlertsDashboard(renameLocationIds(filters) as never)).data ?? {}) as AlertsDashboard;
   }
@@ -319,6 +343,7 @@ export class Intelligence {
   /** One page of follow-up tasks, newest first. No default date window. */
   async listTasks(filters: TaskSearch = {}): Promise<TasksPage> {
     only(filters, TASK_FILTERS, "listTasks");
+    this.check("listTasks", renameLocationIds(filters));
     await this.frontline();
     const page = await this.c.tasks.listTasks(renameLocationIds(filters) as never);
     return { ...page, summary: page.raw.summary ?? {} };
@@ -327,6 +352,7 @@ export class Intelligence {
   async *iterTasks(filters: IterOpts<TaskSearch> = {}): AsyncGenerator<Task> {
     const { maxItems, ...f } = filters;
     only(f, TASK_FILTERS, "iterTasks");
+    this.check("listTasks", renameLocationIds(f));
     await this.frontline();
     yield* this.c.tasks.iterTasks({ ...renameLocationIds(f), maxItems } as never);
   }
@@ -341,20 +367,25 @@ export class Intelligence {
     companyId?: string;
   }): Promise<InsightsDashboard> {
     only(filters, ["start", "end", "trendingLimit", "locationIds", "companyId"], "getInsightsDashboard");
+    this.check("getInsightsDashboard", renameLocationIds(filters));
     await this.frontline();
     return ((await this.c.insights.getInsightsDashboard(renameLocationIds(filters) as never)).data ?? {}) as InsightsDashboard;
   }
 
   /** One page of calls for a topic slug (from the dashboard's `topic_call_volumes`). */
   async listTopicCalls(slug: string, filters: TopicCallSearch = {}): Promise<Page<TopicCall>> {
+    pathArg(slug, "slug");
     only(filters, TOPIC_FILTERS, "listTopicCalls");
+    this.check("listTopicCalls", renameLocationIds(filters));
     await this.frontline();
     return this.c.insights.listTopicCalls(slug, renameLocationIds(filters) as never);
   }
 
   async *iterTopicCalls(slug: string, filters: IterOpts<TopicCallSearch> = {}): AsyncGenerator<TopicCall> {
     const { maxItems, ...f } = filters;
+    pathArg(slug, "slug");
     only(f, TOPIC_FILTERS, "iterTopicCalls");
+    this.check("listTopicCalls", renameLocationIds(f));
     await this.frontline();
     yield* this.c.insights.iterTopicCalls(slug, { ...renameLocationIds(f), maxItems } as never);
   }
@@ -370,7 +401,8 @@ export class Intelligence {
    * whatever users' number mappings say. `enabled: false` pauses it (there is no delete).
    */
   async setAfterCallWebhook(locationId: string, url: string, enabled = true): Promise<AfterCallWebhook> {
-    if (!/^https:\/\//i.test(url)) throw new InvalidRequestError("The webhook URL must use HTTPS.");
+    pathArg(locationId, "locationId");
+    if (typeof url !== "string" || !/^https:\/\//i.test(url)) throw new InvalidRequestError("The webhook URL must use HTTPS.");
     const r = await this.c.webhooks.saveAfterCallWebhook(locationId, { webhook_url: url, enabled });
     return (r.data ?? {}) as AfterCallWebhook;
   }
@@ -393,7 +425,8 @@ export class Intelligence {
    * configuration PUT would otherwise clear the monitored numbers.
    */
   async setFirstAlertWebhook(locationId: string, url: string | null) {
-    if (url !== null && !/^https:\/\//i.test(url)) throw new InvalidRequestError("The webhook URL must use HTTPS.");
+    pathArg(locationId, "locationId");
+    if (url !== null && (typeof url !== "string" || !/^https:\/\//i.test(url))) throw new InvalidRequestError("The webhook URL must use HTTPS.");
     return (await this.c.firstAlert.setWebhookUrl(locationId, url)).data ?? {};
   }
 

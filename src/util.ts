@@ -1,3 +1,4 @@
+import { InvalidRequestError } from "./errors.js";
 /** A random UUID v4 (Idempotency-Key). */
 export async function uuid4(): Promise<string> {
   const c = (globalThis as { crypto?: Crypto }).crypto;
@@ -74,4 +75,23 @@ export function diff(current: readonly string[], target: readonly string[]): { a
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export function isUuid(value: unknown): value is string {
   return typeof value === "string" && UUID_RE.test(value);
+}
+
+/**
+ * A value that goes into a URL path: a non-empty string of at most 128 characters that is not "." or "..",
+ * with no "/", "\\", "?", "#", "%", whitespace or control characters. Anything else is refused before any
+ * request (a ".." would rewrite the URL: the request would hit another endpoint).
+ */
+export function pathArg(value: unknown, name = "id"): string {
+  if (
+    typeof value !== "string" ||
+    value === "" ||
+    value === "." ||
+    value === ".." ||
+    [...value].length > 128 || // code points, not UTF-16 units
+    /[\/\\?#%\s\u0000-\u001f\u007f-\u009f\ufeff]/.test(value)
+  ) {
+    throw new InvalidRequestError(`${name}: an id of at most 128 characters without "/", "?", "#", "%", whitespace (also at the ends: nothing is trimmed), control characters, and not "." or ".."`);
+  }
+  return value;
 }

@@ -11,8 +11,8 @@ import type { Client } from "./client.js";
 import type { Page } from "./core.js";
 import { InvalidRequestError, WrongLoginError } from "./errors.js";
 import { RecordingLink } from "./intelligence.js";
-import { FirstAlertEvent, isFirstAlertEvent, parseFirstAlertEvent } from "./webhooks.js";
-import { isUuid } from "./util.js";
+import { FirstAlertEvent, ID_RE, isFirstAlertEvent, parseFirstAlertEvent } from "./webhooks.js";
+import { isUuid, pathArg } from "./util.js";
 
 export const MAX_WINDOW_DAYS = 31;
 export const MAX_LIMIT = 200;
@@ -231,6 +231,28 @@ export interface Reference {
 
 export type TeamSelector = string | { locationId: string };
 
+const idArg = (value: unknown, name: string): string => pathArg(value, name);
+
+function checkTeam(team: unknown): void {
+  if (team === undefined || team === null) return;
+  if (typeof team === "object" && typeof (team as { locationId?: unknown }).locationId === "string") return;
+  if (typeof team !== "string" || !team.trim() || team.length > 200) throw new InvalidRequestError("team: a TeamRef, a location id or a team name");
+}
+
+/** A `Date` or "YYYY-MM-DD" (a real calendar date). */
+function checkDue(due: unknown): void {
+  if (due === undefined || due === null) return;
+  if (due instanceof Date && !Number.isNaN(due.getTime())) return;
+  if (typeof due === "string") {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(due);
+    if (m) {
+      const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+      if (d.getUTCMonth() === Number(m[2]) - 1 && d.getUTCDate() === Number(m[3])) return;
+    }
+  }
+  throw new InvalidRequestError("due: a date (YYYY-MM-DD)");
+}
+
 // ---------------------------------------------------------------------- the namespace
 
 /** A signed-in person's calls, tasks and alerts (user login). */
@@ -256,7 +278,7 @@ export class Conversations {
   }
 
   private link(kind: "call" | "alert", id: string): string | null {
-    if (!id) return null;
+    if (typeof id !== "string" || !ID_RE.test(id)) return null; // only plain ids go into an app link
     const page = kind === "call" ? "after-call-copilot/calls" : "first-alert-copilot/alerts";
     return `${this.c.appUrl}/${page}/${encodeURIComponent(id)}`;
   }
@@ -277,7 +299,7 @@ export class Conversations {
     return value;
   }
 
-  /** (start, end). Default: today (local time), or the last `defaultDays` days. At most 31 days. */
+  /** @internal (start, end). Default: today (local time), or the last `defaultDays` days. At most 31 days. */
   window(day: Date | string | null | undefined, since: When | null | undefined, until: When | null | undefined, defaultDays?: number): [Date, Date] {
     const has = (v: unknown) => v !== undefined && v !== null;
     if (has(day) && (has(since) || has(until))) throw new InvalidRequestError("Pass day, or since/until, not both");
@@ -321,7 +343,9 @@ export class Conversations {
     }
     const term = phone ?? text;
     if (term === undefined || term === null) return undefined;
-    const t = String(term).trim();
+    if (typeof term !== "string") throw new InvalidRequestError("number and search: a string");
+    const t = term.trim();
+    if (t.length > 200) throw new InvalidRequestError("number and search: at most 200 characters");
     if (t.length < 2) throw new InvalidRequestError("search terms need at least 2 characters (shorter ones are ignored by the API)");
     return t;
   }
@@ -404,7 +428,10 @@ export class Conversations {
     };
   }
 
-  /** The teams (locations) this person can see. Management is listed with `kind: "management"`. */
+  /**
+   * The teams (locations) this person can see: those with `kind === "team"` first, in name order, then Management
+   * (`kind === "management"`) last. Pick "my team" by `kind === "team"`.
+   */
   async teams(): Promise<TeamRef[]> {
     await this.requireUser();
     const out: TeamRef[] = [];
@@ -412,7 +439,8 @@ export class Conversations {
       const name: string = (loc as Row).location_name ?? "";
       out.push({ locationId: (loc as Row).id ?? "", name, kind: name.endsWith(" - Management") ? "management" : "team" });
     }
-    return out;
+    const rank = (t: TeamRef): number => (t.kind === "team" ? 0 : 1);
+    return out.sort((a, b) => rank(a) - rank(b) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   }
 
   // ------------------------------------------------------------------ calls
@@ -424,11 +452,12 @@ export class Conversations {
   async calls(
     options: { day?: Date | string | null; since?: When | null; until?: When | null; team?: TeamSelector | null; number?: string | null; search?: string | null; limit?: number } = {},
   ): Promise<CallBrief[]> {
+    const limit = Conversations.limit(options?.limit ?? 50, MAX_LIMIT);
+    const [start, end] = this.window(options?.day, options?.since, options?.until);
+    const term = Conversations.searchTerm(options?.number, options?.search);
+    checkTeam(options?.team);
     await this.requireUser();
-    const limit = Conversations.limit(options.limit ?? 50, MAX_LIMIT);
-    const [start, end] = this.window(options.day, options.since, options.until);
-    const term = Conversations.searchTerm(options.number, options.search);
-    const lid = await this.teamId(options.team);
+    const lid = await this.teamId(options?.team);
     const rows = await this.pages(
       (n, cursor) => this.c.calls.listCalls({ dateFrom: start, dateTo: end, search: term, locationId: lid ?? undefined, limit: n, cursor } as never),
       limit,
@@ -441,6 +470,7 @@ export class Conversations {
    * it raised. No transcript and no recording.
    */
   async brief(callId: string): Promise<CallBrief> {
+    callId = idArg(callId, "callId");
     await this.requireUser();
     const data: Rec = unwrap(await this.c.calls.getCall(callId)) ?? {};
     const b = this.briefFromRow(data);
@@ -467,6 +497,7 @@ export class Conversations {
 
   /** The transcript of one call: segments with `time`, `speaker`, `name` and `text`. */
   async transcript(callId: string): Promise<Rec[]> {
+    callId = idArg(callId, "callId");
     await this.requireUser();
     const data: Rec = unwrap(await this.c.calls.getCallTranscript(callId)) ?? {};
     return data.transcript ?? [];
@@ -477,6 +508,7 @@ export class Conversations {
    * downloads the audio. Treat the link as a secret: never log or store it.
    */
   async recordingLink(callId: string): Promise<RecordingLink | null> {
+    callId = idArg(callId, "callId");
     await this.requireUser();
     const link = await this.c.intelligence.getRecordingUrl(callId);
     return link.url ? link : null;
@@ -484,10 +516,11 @@ export class Conversations {
 
   /** Recent briefs for one caller (the last 31 days), for use before a callback. `limit` at most 50. */
   async callerHistory(number: string, options: { limit?: number } = {}): Promise<CallBrief[]> {
-    await this.requireUser();
-    const limit = Conversations.limit(options.limit ?? 10, MAX_HISTORY);
+    const limit = Conversations.limit(options?.limit ?? 10, MAX_HISTORY);
+    if (typeof number !== "string" || !number.trim()) throw new InvalidRequestError("number: a non-empty string");
     const term = Conversations.searchTerm(number, null);
     const [start, end] = this.window(null, null, null, MAX_WINDOW_DAYS);
+    await this.requireUser();
     const rows = await this.pages((n, cursor) => this.c.calls.listCalls({ dateFrom: start, dateTo: end, search: term, limit: n, cursor } as never), limit);
     return rows.map((r) => this.briefFromRow(r));
   }
@@ -496,11 +529,13 @@ export class Conversations {
 
   /** Open tasks (up to 200), each with the id of the call it came from. `due`: only tasks due that day. */
   async openTasks(options: { due?: Date | string | null; team?: TeamSelector | null } = {}): Promise<TaskBrief[]> {
+    checkDue(options?.due);
+    checkTeam(options?.team);
     await this.requireUser();
-    const lid = await this.teamId(options.team);
+    const lid = await this.teamId(options?.team);
     const rows = await this.pages(
       (n, cursor) =>
-        this.c.tasks.listTasks({ status: "open", dueOn: options.due ?? undefined, locationId: lid ?? undefined, limit: n, cursor } as never),
+        this.c.tasks.listTasks({ status: "open", dueOn: options?.due ?? undefined, locationId: lid ?? undefined, limit: n, cursor } as never),
       MAX_LIMIT,
     );
     return rows.map((r) => Conversations.taskFromRow(r));
@@ -511,13 +546,14 @@ export class Conversations {
    * `status` is refused: the API has no alert status filter yet.
    */
   async alerts(options: { since?: When | null; until?: When | null; team?: TeamSelector | null; status?: string | null; limit?: number } = {}): Promise<AlertBrief[]> {
-    await this.requireUser();
-    if (options.status !== undefined && options.status !== null) {
+    if (options?.status !== undefined && options.status !== null) {
       throw new InvalidRequestError("status: the API has no alert status filter yet");
     }
-    const limit = Conversations.limit(options.limit ?? 50, MAX_LIMIT);
-    const [start, end] = this.window(null, options.since, options.until);
-    const lid = await this.teamId(options.team);
+    const limit = Conversations.limit(options?.limit ?? 50, MAX_LIMIT);
+    const [start, end] = this.window(null, options?.since, options?.until);
+    checkTeam(options?.team);
+    await this.requireUser();
+    const lid = await this.teamId(options?.team);
     const rows = await this.pages(
       (n, cursor) => this.c.alerts.listAlerts({ dateFrom: start, dateTo: end, locationId: lid ?? undefined, limit: n, cursor } as never),
       limit,
@@ -527,8 +563,8 @@ export class Conversations {
 
   /** One alert with its call brief, or null when this login cannot see it. */
   async alert(alertId: string): Promise<AlertBrief | null> {
+    const aid = idArg(alertId, "alertId").toLowerCase();
     await this.requireUser();
-    const aid = String(alertId).trim().toLowerCase();
     const page = await this.c.alerts.listAlerts({ search: aid, limit: 10 } as never);
     const row = (page.items as Row[]).find((a) => a.id === aid);
     if (row === undefined) return null;
@@ -542,10 +578,11 @@ export class Conversations {
    * at most 31 days. Default: today.
    */
   async teamView(team: TeamSelector, options: { day?: Date | string | null; since?: When | null; until?: When | null } = {}): Promise<TeamView> {
+    if (team === undefined || team === null) throw new InvalidRequestError("team is required");
+    checkTeam(team);
+    const [start, end] = this.window(options?.day, options?.since, options?.until);
     await this.requireUser();
-    const lid = await this.teamId(team);
-    if (lid === null) throw new InvalidRequestError("team is required");
-    const [start, end] = this.window(options.day, options.since, options.until);
+    const lid = (await this.teamId(team))!;
     const first = await this.c.calls.listCalls({ dateFrom: start, dateTo: end, locationId: lid, limit: PAGE } as never);
     let rows: Row[] = [...first.items];
     if (first.hasMore && first.nextCursor) {
@@ -573,9 +610,10 @@ export class Conversations {
    * Needs Insights Hub access.
    */
   async topics(options: { since?: When | null; until?: When | null; team?: TeamSelector | null } = {}): Promise<TopicsView> {
+    const [start, end] = this.window(null, options?.since, options?.until, 7);
+    checkTeam(options?.team);
     await this.requireUser();
-    const [start, end] = this.window(null, options.since, options.until, 7);
-    const lid = await this.teamId(options.team);
+    const lid = await this.teamId(options?.team);
     const data: Rec = unwrap(await this.c.insights.getInsightsDashboard({ start, end, locationId: lid ?? undefined } as never)) ?? {};
     const stats = data.stats ?? {};
     const rising = (data.trending_topics ?? [])
@@ -606,8 +644,9 @@ export class Conversations {
     if (brand(callOrAlert, CALL_BRAND)) [kind, id] = ["call", (callOrAlert as CallBrief).id];
     else if (brand(callOrAlert, ALERT_BRAND)) [kind, id] = ["alert", (callOrAlert as AlertBrief).id];
     else if (isFirstAlertEvent(callOrAlert)) [kind, id] = ["alert", (callOrAlert as FirstAlertEvent).alertId];
-    else if (typeof callOrAlert === "string" && callOrAlert.trim()) [kind, id] = ["call", callOrAlert.trim()];
+    else if (typeof callOrAlert === "string" && callOrAlert !== "") [kind, id] = ["call", callOrAlert];
     else throw new InvalidRequestError("reference: a CallBrief, an AlertBrief, a FirstAlertEvent or a call id");
+    if (typeof id !== "string" || !ID_RE.test(id)) throw new InvalidRequestError("reference: an id of letters, digits, '-' and '_' (at most 128)");
     return { kind, id, link: this.link(kind, id) };
   }
 

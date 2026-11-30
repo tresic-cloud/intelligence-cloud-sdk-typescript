@@ -1,7 +1,9 @@
 import { defineConfig } from "tsup";
 
 export default defineConfig({
-  entry: ["src/index.ts"],
+  // the testing module is its own entry; it imports the main entry by name, so both builds share one set of classes
+  entry: { index: "src/index.ts", testing: "src/testing/index.ts" },
+  external: ["@intelligence-cloud/sdk"],
   format: ["esm", "cjs"],
   dts: true,
   target: "node20",

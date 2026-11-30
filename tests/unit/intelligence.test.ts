@@ -167,7 +167,7 @@ describe("webhook receiver", () => {
   it("refuses bodies that aren't JSON objects or are malformed events", () => {
     expect(() => parseAfterCallEvent("not json")).toThrow(WebhookPayloadError);
     expect(() => parseAfterCallEvent("[1]")).toThrow(WebhookPayloadError);
-    expect(() => parseAfterCallEvent({ ...event, call: {} })).toThrow(/call.id/);
+    expect(() => parseAfterCallEvent({ ...event, call: {} })).toThrow(/call_date/);
   });
 
   it("returns an UnknownEvent for other event types (answer 2xx and ignore)", () => {
@@ -197,13 +197,29 @@ describe("webhook receiver", () => {
     expect(isUnknownEvent(e)).toBe(false);
   });
 
-  it("Deduplicator de-duplicates on call id with LRU eviction", async () => {
+  it("Deduplicator remembers deliveries with LRU eviction", async () => {
+    const fs = await import("node:fs");
+    const raw = JSON.parse(fs.readFileSync(new URL("../../examples/after-call-sample.json", import.meta.url), "utf8"));
     const d = new Deduplicator({ maxSize: 2 });
-    expect(await d.isDuplicate("a")).toBe(false);
-    expect(await d.isDuplicate("a")).toBe(true);
-    await d.isDuplicate("b");
-    await d.isDuplicate("c"); // evicts a
-    expect(await d.isDuplicate("a")).toBe(false);
-    expect(await d.seen("c")).toBe(true); // deprecated alias, same meaning
+    const ev = parseAfterCallEvent(raw);
+    expect(await d.seen(ev)).toBe(false);
+    await d.remember(ev);
+    expect(await d.seen(ev)).toBe(true);
+    for (const n of [1, 2]) {
+      const other = JSON.parse(JSON.stringify(raw));
+      other.call.id = `0193b6d0-0000-7a3b-8c4d-00000000000${n}`;
+      await d.remember(other);
+    }
+    expect(await d.seen(ev)).toBe(false); // evicted
+  });
+
+  it("a custom dedup store needs has and add", async () => {
+    const fs = await import("node:fs");
+    const raw = fs.readFileSync(new URL("../../examples/after-call-sample.json", import.meta.url), "utf8");
+    const keys = new Set<string>();
+    const d = new Deduplicator({ store: { has: (k) => keys.has(k), add: (k) => void keys.add(k) } });
+    expect(await d.seen(raw)).toBe(false);
+    await d.remember(raw);
+    expect(await d.seen(raw)).toBe(true);
   });
 });
