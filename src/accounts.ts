@@ -108,7 +108,7 @@ export interface PersonSpec {
 
 /** One alert's settings. `null` or left out keeps what the rule has (or the default level on a new rule). */
 export interface AlertSetting {
-  phrases?: string[] | null;
+  phrases?: Iterable<string> | null;
   /** A whole number from -100 to -1. */
   sentimentBelow?: number | null;
 }
@@ -296,9 +296,7 @@ async function all<T>(gen: AsyncIterable<T>): Promise<T[]> {
 }
 
 function line(value: unknown, name = "line"): string {
-  const v = value === null || value === undefined ? "" : String(value).trim();
-  if (!v) throw new InvalidRequestError(`${name} is required`);
-  return v;
+  return str(value, name)!;
 }
 
 function numbersOf(mappings: readonly Rec[] | undefined | null, connectorId?: string | null): string[] {
@@ -323,8 +321,29 @@ function sameMappings(a: readonly Rec[], b: readonly Rec[]): boolean {
   return deepEqual(norm(a), norm(b));
 }
 
-function checkSetting(key: RuleField, s: AlertSetting | null | undefined): void {
-  if (s === null || s === undefined) return;
+/** A string argument: refused (InvalidRequestError, before any request) when it is not a string, or empty when required. Returns it trimmed. */
+function str(value: unknown, name: string, required = true): string | null {
+  if ((value === undefined || value === null) && !required) return null;
+  if (typeof value !== "string") throw new InvalidRequestError(`${name}: a string${required ? "" : " or null"}`);
+  const v = value.trim();
+  if (required && !v) throw new InvalidRequestError(`${name} is required`);
+  return v;
+}
+
+/** A list argument, read once (a generator is read a single time). */
+function list<T = unknown>(value: unknown, name: string): T[] {
+  if (value === undefined || value === null || typeof value === "string" || typeof (value as { [Symbol.iterator]?: unknown })[Symbol.iterator] !== "function") {
+    throw new InvalidRequestError(`${name}: a list`);
+  }
+  return [...(value as Iterable<T>)];
+}
+
+function bool(value: unknown, name: string): void {
+  if (value !== undefined && typeof value !== "boolean") throw new InvalidRequestError(`${name}: true or false`);
+}
+
+function checkSetting(key: RuleField, s: AlertSetting | null | undefined): AlertSetting | null {
+  if (s === null || s === undefined) return null;
   if (typeof s !== "object") throw new InvalidRequestError(`alerts.${key} must be an AlertSetting`);
   if (s.sentimentBelow !== undefined && s.sentimentBelow !== null) {
     const lvl = s.sentimentBelow;
@@ -332,26 +351,77 @@ function checkSetting(key: RuleField, s: AlertSetting | null | undefined): void 
       throw new InvalidRequestError(`alerts.${key}.sentimentBelow: a whole number from -100 to -1`);
     }
   }
+  let phrases: string[] | null = null;
   if (s.phrases !== undefined && s.phrases !== null) {
     if (!RULES[key].hasPhrases) throw new InvalidRequestError(`alerts.${key} has no phrases; set sentimentBelow only`);
-    if (!Array.isArray(s.phrases) || !s.phrases.every((p) => typeof p === "string")) {
-      throw new InvalidRequestError(`alerts.${key}.phrases must be a list of strings`);
-    }
-    if (!s.phrases.some((p) => p.trim())) {
+    phrases = list<string>(s.phrases, `alerts.${key}.phrases`);
+    if (!phrases.every((p) => typeof p === "string")) throw new InvalidRequestError(`alerts.${key}.phrases must be a list of strings`);
+    if (!phrases.some((p) => p.trim())) {
       throw new InvalidRequestError(`alerts.${key}.phrases is empty; pass null to keep the current phrases`);
     }
   }
+  return { phrases, sentimentBelow: s.sentimentBelow ?? null };
 }
 
-function checkAlerts(alerts: AlertSettings | null | undefined): void {
-  if (alerts === null || alerts === undefined) return;
+/** The settings checked and copied (lists read once). */
+function checkAlerts(alerts: AlertSettings | null | undefined): AlertSettings | null {
+  if (alerts === null || alerts === undefined) return null;
   if (typeof alerts !== "object") throw new InvalidRequestError("alerts must be an AlertSettings");
-  for (const key of RULE_FIELDS) checkSetting(key, alerts[key]);
+  const out: AlertSettings = {};
+  for (const key of RULE_FIELDS) out[key] = checkSetting(key, alerts[key]);
+  return out;
 }
 
-function cleanPhrases(phrases: string[] | null | undefined): string[] | null {
+function checkConnectorLocal(cs: ConnectorSpec | null | undefined, required = false): void {
+  if (cs === null || cs === undefined) {
+    if (required) throw new InvalidRequestError("A connector is required: pass a ConnectorSpec");
+    return;
+  }
+  if (!isConnectorSpec(cs)) throw new InvalidRequestError("connector must be a ConnectorSpec");
+  str(cs.type, "connector.type");
+  str(cs.name, "connector.name", false);
+  if (typeof cs.timeout !== "number" || !(cs.timeout >= 0)) throw new InvalidRequestError("connector.timeout: a number of seconds");
+}
+
+const isCustomerObject = (v: unknown): v is Customer => v !== null && typeof v === "object" && "companyId" in v;
+const isTeamObject = (v: unknown): v is Team => v !== null && typeof v === "object" && "locationId" in v;
+
+function checkCustomerRef(customer: unknown): void {
+  if (isCustomerObject(customer)) {
+    if (typeof customer.companyId !== "string" || !customer.companyId) throw new InvalidRequestError("customer.companyId is required");
+    return;
+  }
+  if (typeof customer !== "string" || !customer.trim()) throw new InvalidRequestError("customer: a Customer or a company id");
+}
+
+function checkTeamRef(team: unknown, required = true): void {
+  if ((team === undefined || team === null) && !required) return;
+  if (isTeamObject(team)) return;
+  if (typeof team !== "string" || !team.trim()) throw new InvalidRequestError("team: a Team, its location id or its name");
+}
+
+function checkPerson(person: unknown): asserts person is PersonSpec {
+  if (!person || typeof person !== "object") throw new InvalidRequestError("person must be a PersonSpec");
+  const p = person as PersonSpec;
+  if (!str(p.email, "person.email")!.includes("@")) throw new InvalidRequestError("person.email: an email address");
+  str(p.firstName, "person.firstName");
+  str(p.lastName, "person.lastName");
+  str(p.phoneNumber, "person.phoneNumber", false);
+  if (p.authMethod !== undefined && p.authMethod !== "password" && p.authMethod !== "sso") {
+    throw new InvalidRequestError('person.authMethod: "password" or "sso"');
+  }
+}
+
+function checkTeamSpec(team: unknown): asserts team is TeamSpec {
+  if (!team || typeof team !== "object" || isTeamObject(team)) throw new InvalidRequestError("team must be a TeamSpec");
+  for (const f of ["name", "street", "city", "state", "country", "zipcode", "vertical"] as const) str((team as TeamSpec)[f], `team.${f}`);
+}
+
+const checkUserId = (id: unknown) => void str(id, "userId");
+
+function cleanPhrases(phrases: Iterable<string> | null | undefined): string[] | null {
   if (phrases === null || phrases === undefined) return null;
-  return uniq(phrases.filter((p) => p && p.trim()).map((p) => p.trim()));
+  return uniq([...phrases].filter((p) => p && p.trim()).map((p) => p.trim()));
 }
 
 type Settings = Record<RuleField, [string[] | null, number | null]>;
@@ -559,11 +629,8 @@ export class Accounts {
   }
 
   private async checkConnector(cs: ConnectorSpec | null | undefined, required = false): Promise<void> {
-    if (cs === null || cs === undefined) {
-      if (required) throw new InvalidRequestError("A connector is required: pass a ConnectorSpec");
-      return;
-    }
-    if (!isConnectorSpec(cs)) throw new InvalidRequestError("connector must be a ConnectorSpec");
+    checkConnectorLocal(cs, required);
+    if (cs === null || cs === undefined) return;
     if (this.connectorTypes === null) {
       this.connectorTypes = rowsOf(await this.c.connectors.listConnectorTypes())
         .map((r) => r?.key)
@@ -582,6 +649,7 @@ export class Accounts {
    * what is missing listed in `pending`.
    */
   async getCustomer(companyId: string): Promise<Customer> {
+    checkCustomerRef(companyId);
     await this.requireAdmin();
     const c = this.c;
     const company = unwrap(await c.companies.getCompany(companyId)) ?? {};
@@ -663,16 +731,23 @@ export class Accounts {
    * `companyId` and pass it on later runs: a company is never adopted by its name alone.
    */
   async createCustomer(spec: CustomerSpec): Promise<Customer> {
-    const me = await this.requireAdmin();
     const c = this.c;
-    if (!spec || typeof spec !== "object" || !spec.admin || !spec.team) throw new InvalidRequestError("spec must be a CustomerSpec");
-    if (!(spec.admin.phoneNumber ?? "").trim()) throw new InvalidRequestError("admin.phoneNumber is required for the primary contact");
-    checkAlerts(spec.alerts);
+    if (!spec || typeof spec !== "object") throw new InvalidRequestError("spec must be a CustomerSpec");
+    str(spec.companyName, "companyName");
+    checkPerson(spec.admin);
+    str(spec.admin.phoneNumber, "admin.phoneNumber");
+    checkTeamSpec(spec.team);
+    const alerts = checkAlerts(spec.alerts);
+    checkConnectorLocal(spec.connector);
+    for (const f of ["resellerId", "companyCode", "companyId", "ssoDomain"] as const) str(spec[f], f, false);
+    bool(spec.mfaOff, "mfaOff");
+    bool(spec.reactivate, "reactivate");
+    const mgmtName = spec.companyName + MANAGEMENT_SUFFIX;
+    if (spec.team.name === mgmtName) throw new InvalidRequestError(`"${mgmtName}" is the Management location; name the team differently`);
+    const me = await this.requireAdmin();
     await this.checkConnector(spec.connector);
     const resellerId = spec.resellerId || me.reseller_id;
     if (!resellerId) throw new InvalidRequestError("resellerId is required (this login has none)");
-    const mgmtName = spec.companyName + MANAGEMENT_SUFFIX;
-    if (spec.team.name === mgmtName) throw new InvalidRequestError(`"${mgmtName}" is the Management location; name the team differently`);
     await this.verticalId(spec.team.vertical); // unknown verticals are refused before any write
 
     const result: Customer = { companyId: "", management: null, teams: [], pending: [], ssoDomainId: null, ssoTxtRecord: null, created: [], existing: [] };
@@ -745,7 +820,7 @@ export class Accounts {
       await this.ensureGroups(mgmt, result);
 
       run.step = "rules";
-      await this.ensureRules(team, this.settingsFrom(spec.alerts), result);
+      await this.ensureRules(team, this.settingsFrom(alerts), result);
 
       run.step = "insights_hub";
       await this.ensureInsightsHub(team);
@@ -1011,16 +1086,19 @@ export class Accounts {
     connector: ConnectorSpec,
     options: { alerts?: AlertSettings | null; reactivate?: boolean } = {},
   ): Promise<Team> {
+    checkCustomerRef(customer);
+    checkTeamSpec(team);
+    checkConnectorLocal(connector, true);
+    const alerts = checkAlerts(options?.alerts);
+    bool(options?.reactivate, "reactivate");
     await this.requireAdmin();
-    if (!team || typeof team !== "object") throw new InvalidRequestError("team must be a TeamSpec");
     await this.checkConnector(connector, true);
-    checkAlerts(options.alerts);
     const cust = await this.resolve(customer);
     if (cust.management !== null && team.name === cust.management.name) {
       throw new InvalidRequestError("That name is the Management location; name the team differently");
     }
     await this.verticalId(team.vertical);
-    const settings = this.settingsFrom(options.alerts);
+    const settings = this.settingsFrom(alerts);
     const first = cust.teams.find((t) => t.name !== team.name);
     const made = newTeam("", team.name);
     let failure: Error | null = null;
@@ -1038,7 +1116,7 @@ export class Accounts {
         }
       }
       run.step = "location";
-      const loc = await this.ensureLocation(cust.companyId, team.name, team, "team", !!options.reactivate, cust);
+      const loc = await this.ensureLocation(cust.companyId, team.name, team, "team", !!options?.reactivate, cust);
       made.locationId = loc.locationId;
       run.step = "connector";
       failure = await this.ensureConnector(made, connector, cust);
@@ -1066,12 +1144,18 @@ export class Accounts {
    * ids of the rules created or changed.
    */
   async setAlerts(customer: CustomerArg, alerts: AlertSettings, options: { team?: TeamArg | null } = {}): Promise<string[]> {
-    await this.requireAdmin();
-    checkAlerts(alerts);
+    checkCustomerRef(customer);
+    checkTeamRef(options?.team, false);
     if (alerts === null || alerts === undefined) throw new InvalidRequestError("alerts is required");
+    const checked = checkAlerts(alerts)!;
+    if (RULE_FIELDS.every((k) => checked[k] === null || checked[k] === undefined)) {
+      throw new InvalidRequestError("alerts sets nothing: give at least one AlertSetting");
+    }
+    if (isCustomerObject(customer) && options?.team !== undefined && options.team !== null) this.teamOf(customer, options.team);
+    await this.requireAdmin();
     const cust = await this.resolve(customer);
-    const teams = this.teamsOf(cust, options.team);
-    const settings = this.settingsFrom(alerts);
+    const teams = this.teamsOf(cust, options?.team);
+    const settings = this.settingsFrom(checked);
     const changed: string[] = [];
     const run = this.run(changed);
     try {
@@ -1092,11 +1176,15 @@ export class Accounts {
    * Returns the teams it attached.
    */
   async setConnector(customer: CustomerArg, connector: ConnectorSpec, options: { team?: TeamArg | null } = {}): Promise<Team[]> {
+    checkCustomerRef(customer);
+    checkTeamRef(options?.team, false);
+    checkConnectorLocal(connector, true);
+    if (isCustomerObject(customer) && options?.team !== undefined && options.team !== null) this.teamOf(customer, options.team);
     await this.requireAdmin();
     await this.checkConnector(connector, true);
     const cust = await this.resolve(customer);
     let targets: Team[];
-    if (options.team !== undefined && options.team !== null) {
+    if (options?.team !== undefined && options.team !== null) {
       targets = [this.teamOf(cust, options.team)];
     } else {
       if (!cust.teams.length) throw new InvalidRequestError("This customer has no team");
@@ -1137,6 +1225,9 @@ export class Accounts {
    * only, and the team is listed under `noManager` with the alert groups that have none.
    */
   async activateAlerts(customer: CustomerArg, options: { team?: TeamArg | null } = {}): Promise<ActivateResult> {
+    checkCustomerRef(customer);
+    checkTeamRef(options?.team, false);
+    if (isCustomerObject(customer) && options?.team !== undefined && options.team !== null) this.teamOf(customer, options.team);
     await this.requireAdmin();
     const cust = await this.resolve(customer);
     const out: ActivateResult = { switchedOn: [], noManager: [] };
@@ -1144,7 +1235,7 @@ export class Accounts {
     const managers = new Set([...people.values()].filter((p) => p.license === "base_manager").map((p) => p.id));
     const run = this.run(out);
     try {
-      for (const t of this.teamsOf(cust, options.team)) {
+      for (const t of this.teamsOf(cust, options?.team)) {
         run.step = `activate:${t.name}`;
         const missing: string[] = [];
         for (const f of ALERT_GROUPS) {
@@ -1346,11 +1437,14 @@ export class Accounts {
    * so it can be corrected.
    */
   async listMembers(customer: CustomerArg, options: { license?: License | null; team?: TeamArg | null } = {}): Promise<Member[]> {
-    await this.requireAdmin();
-    const license = options.license ?? null;
+    checkCustomerRef(customer);
+    checkTeamRef(options?.team, false);
+    const license = options?.license ?? null;
     if (license !== null && !LICENSES.includes(license)) throw new InvalidRequestError(`license: one of ${JSON.stringify(LICENSES)}`);
+    if (isCustomerObject(customer) && options?.team !== undefined && options.team !== null) this.teamOf(customer, options.team);
+    await this.requireAdmin();
     const cust = await this.resolve(customer);
-    const lid = options.team !== undefined && options.team !== null ? this.teamOf(cust, options.team).locationId : null;
+    const lid = options?.team !== undefined && options.team !== null ? this.teamOf(cust, options.team).locationId : null;
     const out: Member[] = [];
     for (const p of (await this.index(cust)).values()) {
       if (license !== null && p.license !== license) continue;
@@ -1362,6 +1456,8 @@ export class Accounts {
 
   /** People by license and the number of teams (Management not counted). */
   async licenseReport(customer: CustomerArg): Promise<LicenseReport> {
+    checkCustomerRef(customer);
+    await this.requireAdmin();
     const cust = await this.resolve(customer);
     const members = await this.listMembers(cust);
     const by = { baseUser: [] as Member[], baseManager: [] as Member[], integration: [] as Member[], other: [] as Member[] };
@@ -1590,10 +1686,15 @@ export class Accounts {
    * AccountError (cause ExtensionMappingError) is thrown and no invitation is sent.
    */
   async addBaseUser(customer: CustomerArg, person: PersonSpec, options: { team: TeamArg; line: string; invite?: boolean }): Promise<Member> {
+    checkCustomerRef(customer);
+    checkPerson(person);
+    checkTeamRef(options?.team);
+    const ln = line(options?.line);
+    bool(options?.invite, "invite");
+    if (isCustomerObject(customer)) this.teamOf(customer, options.team);
     await this.requireAdmin();
     const cust = await this.resolve(customer);
     const t = this.teamOf(cust, options.team);
-    const ln = line(options.line);
     this.needConnector(t);
     await this.checkExisting(cust, person.email, "base_user");
     const result = newMember("", person.email, "base_user", [t.locationId], [ln]);
@@ -1630,15 +1731,21 @@ export class Accounts {
   async addBaseManager(
     customer: CustomerArg,
     person: PersonSpec,
-    options: { teams: TeamArg[]; line?: string | null; companyReports?: boolean; invite?: boolean },
+    options: { teams: Iterable<TeamArg>; line?: string | null; companyReports?: boolean; invite?: boolean },
   ): Promise<Member> {
+    checkCustomerRef(customer);
+    checkPerson(person);
+    const teams = list<TeamArg>(options?.teams, "teams");
+    if (!teams.length) throw new InvalidRequestError("teams: a list of one or more teams");
+    for (const x of teams) checkTeamRef(x);
+    const own = options.line !== undefined && options.line !== null ? line(options.line) : null;
+    bool(options.invite, "invite");
+    bool(options.companyReports, "companyReports");
+    if (isCustomerObject(customer)) for (const x of teams) this.teamOf(customer, x);
     await this.requireAdmin();
     const cust = await this.resolve(customer);
-    const teams = options?.teams;
-    if (!Array.isArray(teams) || !teams.length) throw new InvalidRequestError("teams: a list of one or more teams");
     const ts = dedupeTeams(teams.map((x) => this.teamOf(cust, x)));
     if (cust.management === null) throw new InvalidRequestError("This customer has no Management location: run createCustomer again");
-    const own = options.line !== undefined && options.line !== null ? line(options.line) : null;
     if (own) this.needConnector(cust.management);
     await this.checkExisting(cust, person.email, "base_manager");
     const result = newMember("", person.email, "base_manager", ts.map((t) => t.locationId));
@@ -1666,10 +1773,13 @@ export class Accounts {
    * (`CustomerSpec.mfaOff`) for it to sign in.
    */
   async addIntegrationUser(customer: CustomerArg, person: PersonSpec, options: { invite?: boolean } = {}): Promise<Member> {
-    await this.requireAdmin();
+    checkCustomerRef(customer);
+    checkPerson(person);
     if ((person.authMethod ?? "password") !== "password") {
       throw new InvalidRequestError('An integration user signs in with a password: set authMethod: "password"');
     }
+    bool(options?.invite, "invite");
+    await this.requireAdmin();
     const cust = await this.resolve(customer);
     if (!cust.teams.length) throw new InvalidRequestError("This customer has no team");
     await this.checkExisting(cust, person.email, "integration");
@@ -1724,18 +1834,28 @@ export class Accounts {
     customer: CustomerArg,
     userId: string,
     to: "base_user" | "base_manager",
-    options: { teams?: TeamArg[] | null; line?: string | null } = {},
+    options: { teams?: Iterable<TeamArg> | null; line?: string | null } = {},
   ): Promise<Member> {
-    await this.requireAdmin();
+    checkCustomerRef(customer);
+    checkUserId(userId);
     if (to !== "base_user" && to !== "base_manager") throw new InvalidRequestError('to: "base_user" or "base_manager"');
+    let teamList: TeamArg[] | null = null;
+    if (options?.teams !== undefined && options.teams !== null) {
+      teamList = list<TeamArg>(options.teams, "teams");
+      if (!teamList.length) throw new InvalidRequestError("teams: a list of one or more teams");
+      for (const x of teamList) checkTeamRef(x);
+      if (isCustomerObject(customer)) for (const x of teamList) this.teamOf(customer, x);
+    }
+    if (options?.line !== undefined && options.line !== null) line(options.line);
+    await this.requireAdmin();
     const cust = await this.resolve(customer);
     if (cust.management === null) throw new InvalidRequestError("This customer has no Management location: run createCustomer again");
     const [p, people] = await this.person(cust, userId);
     if (p.license !== "base_user" && p.license !== "base_manager" && p.license !== "other") {
       throw new InvalidRequestError(`User ${userId} is "${p.license}"; only Base Users and Base Managers change license`);
     }
-    const ts = options.teams?.length
-      ? dedupeTeams(options.teams.map((x) => this.teamOf(cust, x)))
+    const ts = teamList?.length
+      ? dedupeTeams(teamList.map((x) => this.teamOf(cust, x)))
       : cust.teams.filter((t) => p.teams.includes(t.locationId));
     if (!ts.length) throw new InvalidRequestError("teams: the person is on no team; pass teams");
     const result = this.member(p);
@@ -1832,9 +1952,17 @@ export class Accounts {
    * run again, also after an AccountError: the move continues.
    */
   async moveUser(customer: CustomerArg, userId: string, options: { fromTeam: TeamArg; toTeam: TeamArg }): Promise<Member> {
+    checkCustomerRef(customer);
+    checkUserId(userId);
+    checkTeamRef(options?.fromTeam);
+    checkTeamRef(options?.toTeam);
+    const idOf = (t: TeamArg) => (isTeamObject(t) ? t.locationId : t);
+    if (idOf(options.fromTeam) === idOf(options.toTeam)) throw new InvalidRequestError("fromTeam and toTeam are the same team");
+    if (isCustomerObject(customer) && this.teamOf(customer, options.fromTeam).locationId === this.teamOf(customer, options.toTeam).locationId) {
+      throw new InvalidRequestError("fromTeam and toTeam are the same team");
+    }
     await this.requireAdmin();
     const cust = await this.resolve(customer);
-    if (!options || options.fromTeam === undefined || options.toTeam === undefined) throw new InvalidRequestError("fromTeam and toTeam are required");
     const src = this.teamOf(cust, options.fromTeam);
     const dst = this.teamOf(cust, options.toTeam);
     if (src.locationId === dst.locationId) throw new InvalidRequestError("fromTeam and toTeam are the same team");
@@ -1917,9 +2045,12 @@ export class Accounts {
    * the manager's own line.
    */
   async changeLine(customer: CustomerArg, userId: string, oldLine: string, newLine: string): Promise<Member> {
-    await this.requireAdmin();
+    checkCustomerRef(customer);
+    checkUserId(userId);
     const old = line(oldLine, "old");
     const nw = line(newLine, "new");
+    if (old === nw) throw new InvalidRequestError("old and new are the same line");
+    await this.requireAdmin();
     const cust = await this.resolve(customer);
     const [p, people] = await this.person(cust, userId);
     const result = this.member(p);
@@ -1988,6 +2119,9 @@ export class Accounts {
    * alert groups are left with no Base Manager (its alerts are not changed).
    */
   async removeUser(customer: CustomerArg, userId: string, options: { keepLines?: boolean } = {}): Promise<RemoveResult> {
+    checkCustomerRef(customer);
+    checkUserId(userId);
+    bool(options?.keepLines, "keepLines");
     await this.requireAdmin();
     const cust = await this.resolve(customer);
     const [p, people] = await this.person(cust, userId, true);
@@ -2038,11 +2172,17 @@ export class Accounts {
    * sent one, or whose invitation has expired. With `userIds`: re-send to those of them who have not
    * signed in. Returns the ids invited.
    */
-  async sendInvitations(customer: CustomerArg, options: { userIds?: string[] | null } = {}): Promise<string[]> {
+  async sendInvitations(customer: CustomerArg, options: { userIds?: Iterable<string> | null } = {}): Promise<string[]> {
+    checkCustomerRef(customer);
+    let ids: string[] | null = null;
+    if (options?.userIds !== undefined && options.userIds !== null) {
+      ids = list<string>(options.userIds, "userIds");
+      for (const u of ids) checkUserId(u);
+    }
     await this.requireAdmin();
     const cust = await this.resolve(customer);
     const now = new Date();
-    const wanted = options.userIds ? new Set(options.userIds) : null;
+    const wanted = ids ? new Set(ids) : null;
     const sent: string[] = [];
     const run = this.run(sent);
     try {
@@ -2075,6 +2215,8 @@ export class Accounts {
    * read back as "other" (listed under `other`): their line is never released.
    */
   async syncLines(customer: CustomerArg, options: { dryRun?: boolean } = {}): Promise<SyncResult> {
+    checkCustomerRef(customer);
+    bool(options?.dryRun, "dryRun");
     await this.requireAdmin();
     const cust = await this.resolve(customer);
     const people = await this.index(cust);
@@ -2129,6 +2271,8 @@ export class Accounts {
    * deactivate the company. Ask your Tresic contact about retention of the customer's data.
    */
   async offboardCustomer(customer: CustomerArg, options: { deactivateCompany?: boolean } = {}): Promise<OffboardResult> {
+    checkCustomerRef(customer);
+    bool(options?.deactivateCompany, "deactivateCompany");
     await this.requireAdmin();
     const cust = await this.resolve(customer);
     const c = this.c;
