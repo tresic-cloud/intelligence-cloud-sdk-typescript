@@ -378,9 +378,15 @@ async function conversationLayerOnRealData(fl: Client): Promise<void> {
   const whens = briefs.filter((b) => b.when).map((b) => b.when!.getTime());
   check(whens.every((w, i) => i === 0 || whens[i - 1]! >= w), "calls: newest first");
 
-  const first = await conv.brief(briefs[0]!.id);
+  // open the call most likely to exercise the detail fields: one the list says has tasks, else one with a summary
+  const withTasks = briefs.find((b) => (b.taskCount ?? 0) > 0);
+  const withSummary = briefs.find((b) => b.summary);
+  const chosen = withTasks ?? withSummary ?? briefs[0]!;
+  steps["brief chosen"] = withTasks ? "with tasks" : withSummary ? "with summary" : "first";
+  const first = await conv.brief(chosen.id);
   briefOk(first);
-  check(first.id === briefs[0]!.id, "brief: same id");
+  check(first.id === chosen.id, "brief: same id");
+  if (withTasks) check(first.tasks.length >= 1, "brief: the list said it has tasks, the detail carries them");
   steps.brief = "ran";
   steps["brief key points"] = first.keyPoints.length;
   steps["brief tasks"] = first.tasks.length;
@@ -427,12 +433,19 @@ async function conversationLayerOnRealData(fl: Client): Promise<void> {
   check(tasks.length <= 200 && tasks.every((t) => t instanceof TaskBrief && t.id), "open tasks");
 
   steps["team view"] = "no teams";
-  if (teams.length) {
-    const view = await conv.teamView(teams[0]!, { since: ago(2) });
-    check(view.team === teams[0]!.locationId && Object.values(view.counts).every((v) => Number.isInteger(v)), "team view: team and counts");
-    for (const b of view.briefs) briefOk(b);
-    for (const a of view.alerts) alertOk(a);
-    steps["team view"] = `ran, ${view.briefs.length} briefs, ${view.alerts.length} alerts`;
+  const realTeams = teams.filter((t) => t.kind === "team").slice(0, 5);
+  if (realTeams.length) {
+    let tried = 0;
+    let view!: Awaited<ReturnType<typeof conv.teamView>>;
+    for (const t of realTeams) { // up to five teams, stopping at the first with calls in the window
+      tried++;
+      view = await conv.teamView(t, { since: ago(2) });
+      check(view.team === t.locationId && Object.values(view.counts).every((v) => Number.isInteger(v)), "team view: team and counts");
+      for (const b of view.briefs) briefOk(b);
+      for (const a of view.alerts) alertOk(a);
+      if (view.briefs.length) break;
+    }
+    steps["team view"] = `ran, ${view.briefs.length} briefs, ${view.alerts.length} alerts, ${tried} tried`;
   }
 
   try {
