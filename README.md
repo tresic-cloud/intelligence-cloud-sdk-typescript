@@ -1,13 +1,13 @@
 # Intelligence Cloud SDK for TypeScript
 
-`@intelligence-cloud/sdk` 0.2.0. The partner API for Node.js 20+ and Next.js server code (route handlers, server actions).
+`@intelligence-cloud/sdk` 0.3.0 (changes: `CHANGELOG.md`). The partner API for Node.js 20+ and Next.js server code (route handlers, server actions).
 
 - **Customers** (administrator login): the account layer, `client.accounts`, creates and maintains a customer on Base User and Base Manager licenses, beside one method per API operation (companies, locations, users, products, connectors, First Alert rules, Insights Hub).
 - **Conversations** (a user's own login): the conversation layer, `client.conversations`, gives a signed-in person their own calls, tasks and alerts; `client.intelligence` reads calls, transcripts, recording links, alerts, tasks and insights; and the After Call and First Alert webhooks.
 
 Zero runtime dependencies (uses the global `fetch`). ESM and CommonJS builds with full types.
 
-The API reference is at https://docs.intelligence.cloud/reference.html; the source of truth is https://docs.intelligence.cloud/openapi.yaml.
+SDK documentation: overview https://docs.intelligence.cloud/sdk/, quick start https://docs.intelligence.cloud/sdk/quick-start, every helper https://docs.intelligence.cloud/sdk/reference, events https://docs.intelligence.cloud/sdk/events, client options and errors https://docs.intelligence.cloud/sdk/configuration, downloads and versions https://docs.intelligence.cloud/sdk/downloads, testing https://docs.intelligence.cloud/sdk/testing. The API itself: the guide https://docs.intelligence.cloud/api and the API reference https://docs.intelligence.cloud/reference, built from https://docs.intelligence.cloud/openapi.yaml.
 
 ## Install
 
@@ -17,17 +17,19 @@ npm install @intelligence-cloud/sdk
 
 The package holds only the compiled SDK and pulls in no dependencies.
 
-Alternative, from the source download: it includes a packed build, `intelligence-cloud-sdk-0.2.0.tgz`.
+Alternative, from the source download: it includes a packed build, `intelligence-cloud-sdk-0.3.0.tgz`.
 
 ```bash
 unzip typescript.zip -d vendor-src          # creates vendor-src/typescript
-npm install ./vendor-src/typescript/intelligence-cloud-sdk-0.2.0.tgz    # from your project
+npm install ./vendor-src/typescript/intelligence-cloud-sdk-0.3.0.tgz    # from your project
 ```
 
 ```ts
 import { Client } from "@intelligence-cloud/sdk";        // ESM
 const { Client } = require("@intelligence-cloud/sdk");   // CommonJS
 ```
+
+The fake API for your tests is a separate entry, `@intelligence-cloud/sdk/testing` (ESM and CommonJS, with types); the main entry does not contain it. See "Testing your code".
 
 To rebuild from source: `npm install && npm run build && npm pack` in the SDK folder (the dev tools stay in that folder). `npm run generate` regenerates the types and operation table from `openapi.yaml` (download it from https://docs.intelligence.cloud/openapi.yaml and pass its path: `node scripts/generate.mjs openapi.yaml`).
 
@@ -40,19 +42,21 @@ Use one client per credential:
 | Client | Login | For |
 |---|---|---|
 | Admin (`IC_ADMIN_EMAIL`, `IC_ADMIN_PASSWORD` in the examples) | a reseller admin login (`reseller_admin`) | `client.accounts`, `client.companies`, `client.users`, … |
-| Data (`IC_DATA_EMAIL`, `IC_DATA_PASSWORD` in the examples) | a frontline login (`frontline_user`), a person's own or an integration user mapped to the lines you need | `client.conversations` and `client.intelligence` (calls, alerts, tasks, insights) |
+| Data (`IC_USER_EMAIL`, `IC_USER_PASSWORD` in the examples) | a frontline login (`frontline_user`), a person's own or an integration user mapped to the lines you need | `client.conversations` and `client.intelligence` (calls, alerts, tasks, insights) |
 
 Admin logins get empty lists from the conversation-data endpoints by design. The intelligence helpers check the role once and throw `FrontlineRequiredError` instead of returning nothing; `client.conversations` throws `WrongLoginError`, and `client.accounts` throws it for a user login.
 
 ```ts
 const ic = new Client({
-  email: process.env.IC_DATA_EMAIL!,
-  password: process.env.IC_DATA_PASSWORD!,
+  email: process.env.IC_USER_EMAIL!,
+  password: process.env.IC_USER_PASSWORD!,
   // baseUrl: "https://app.intelligence.cloud/api/v1",  (default; https only, plain http for localhost only)
   // timeout: 30,                                        (seconds)
   // tokenStore: new FileTokenStore("/var/lib/my-app/ic-tokens.json"),   (default: memory)
   // loginRateLimitWait: 60,                             (seconds to wait once on a sign-in 429; 0 throws at once)
   // keepUnknownFields: false,                           (true keeps fields the reference doesn't list yet)
+  // deadline: 120,                                      (seconds one API request may take in all: sign-in, renewal, retries and waits included; see "Retries")
+  // maxRetries: 3,
   // maskNumbers: true,                                  (client.conversations shows caller numbers as their last four digits; false shows them in full)
   // appUrl: "https://app.intelligence.cloud",           (links on call and alert briefs; https only)
   // userAgent: "riverbend-bi-sync/1.0",
@@ -67,8 +71,8 @@ If you pass your own `fetch`, keep certificate verification on.
 
 - It signs in on the first call and keeps the access and refresh tokens in its token store.
 - It renews the access token before it expires and once after a 401. Refresh tokens are **single use**: the SDK marks the old one spent before sending it and stores the new pair before using it. Renewals are serialised, so concurrent calls share one refresh.
-- Sign-in is rate limited. On a 429 at sign-in the client waits `loginRateLimitWait` seconds (60) once; set it to 0 inside a web request to fail at once.
-- A rate-limited renewal (429) waits and retries the same refresh token; it never falls back to a sign-in. Any `Retry-After` over 60 seconds is not waited on: the client throws `RateLimitError` (`retryAfter` in seconds).
+- Sign-in is rate limited (5 a minute). On a 429 at sign-in the client waits `Retry-After` once, but only when it fits in `loginRateLimitWait` (60 seconds): a longer one throws `RateLimitError` at once with `retryAfter`. Set `loginRateLimitWait` to 0 inside a web request to fail at once. Sign-in is also retried after a network failure or a 5xx (see "Retries").
+- A refresh token is sent again **only** after a 429 or a failure where the request provably never left this machine. After a 5xx, a failure after the request left, or an unreadable answer the client signs in instead: sending a used refresh token ends every session of the login. See "Retries" for which failures count as "never left".
 - An integration user with MFA on gets `MfaRequiredError`: "Integration users need MFA off for their company. API keys arrive in December 2026."
 - A sign-in with an expired password throws `PasswordExpiredError`: a person must set a new password for the integration user in the app; then update your secret store.
 
@@ -93,7 +97,7 @@ The client signs in and renews inside `withLock`, and re-reads the store first, 
 ```ts
 import { Client } from "@intelligence-cloud/sdk";
 
-const ic = new Client({ email: process.env.IC_DATA_EMAIL!, password: process.env.IC_DATA_PASSWORD! });
+const ic = new Client({ email: process.env.IC_USER_EMAIL!, password: process.env.IC_USER_PASSWORD! });
 await ic.requireFrontline();
 
 const since = new Date(Date.now() - 24 * 3600 * 1000);
@@ -185,35 +189,45 @@ Each processed call at the location is POSTed to the URL (`type: "end_of_call_su
 - Answer 2xx within 2 seconds and do the work after responding. Redirects count as failures.
 - Answer 2xx to event types you don't handle (`isUnknownEvent`) and ignore them. Answer 400 only for a body that isn't JSON, 413 for a body over 256 KB, 404 for a wrong token.
 - Treat the event as a notification: read the call with `getCall(event.call.id)` before you write anything from it into another system. A 404 means drop it.
-- Three attempts in all, then the delivery is dropped. Expect duplicates (retries, calls with several legs): upsert on `call.id`.
+- Three attempts in all, then the delivery is dropped.
+- **Store by call id and upsert.** The same call can arrive again (retries, calls with several legs), and **a later delivery can carry newer data**: it replaces the earlier one. Store each delivery durably under `upsertKey(event)` (the call id) before acknowledging. Never drop a delivery because its call id was seen before.
+- **Check, store, remember.** `Deduplicator.seen(event)` only checks whether this exact delivery was remembered; `remember(event)` records it and is called **after** your durable write. In order: parse, then if `seen(event)` answer 2xx, then upsert under `upsertKey(event)`, then `remember(event)`, then answer 2xx. If the write fails, answer 5xx and do not remember: the sender's retry is then processed. An exact re-delivery is the same event type, location and call id with the same content (a SHA-256 of the canonical JSON body, because the payload carries no version marker); a later delivery with newer data is not seen. `seen` and `remember` take an event, a parsed body or the raw request body; a plain id is refused (`InvalidRequestError`), because an id alone cannot tell newer data apart.
+- The default store is **in memory and per process**: with more than one worker or process it misses deliveries the others remembered. Pass a shared store with `has(key)` and `add(key)` (both may be async), for example over Redis: `new Deduplicator({ store: { has: async (k) => (await redis.exists("ic:" + k)) === 1, add: async (k) => void (await redis.set("ic:" + k, "1", "EX", 86400)) } })`.
 
 ```ts
-import { Deduplicator, isUnknownEvent, parseAfterCallEvent } from "@intelligence-cloud/sdk";
+import { Deduplicator, isUnknownEvent, parseAfterCallEvent, upsertKey } from "@intelligence-cloud/sdk";
 
 const dedup = new Deduplicator();             // in-memory LRU; pass { store } for a shared store (a database or cache)
 
 const event = parseAfterCallEvent(rawBody);   // WebhookPayloadError (400) / PayloadTooLargeError (413)
 if (isUnknownEvent(event)) return;            // a type you don't handle: answer 2xx
-if (!event.is_test && !(await dedup.isDuplicate(event.call.id))) {
-  queue.push(event.call.id);                  // read the call later with getCall(event.call.id)
+if (event.is_test || (await dedup.seen(event))) return;   // an exact re-delivery you already stored: answer 2xx
+try {
+  await db.upsert(upsertKey(event), event);   // durable, keyed on the call id: newer data replaces older
+} catch {
+  return new Response(null, { status: 503 }); // not remembered: the sender's retry is processed
 }
+await dedup.remember(event);                  // only after the write
+// answer 2xx; read the call later with getCall(event.call.id)
 ```
 
-`parseAfterCallEvent(body, { maxBytes })` refuses bodies over `MAX_EVENT_BYTES` (262144). `Deduplicator.isDuplicate(id)` is true for a repeat (the same name and meaning in the Python and PHP SDKs; the older `seen` still works). `examples/after-call-sample.json` is a sample event: post it to your receiver locally, e.g. `curl -X POST http://localhost:3000/api/ic-webhook/$IC_WEBHOOK_TOKEN -H 'Content-Type: application/json' -d @examples/after-call-sample.json`.
+`parseAfterCallEvent(body, { maxBytes })` refuses bodies over `MAX_EVENT_BYTES` (262144). The in-memory store keeps the last 10,000 delivery keys. The key is the same text as in the Python SDK for the same event. `examples/after-call-sample.json` is a sample event: post it to your receiver locally, e.g. `curl -X POST http://localhost:3000/api/ic-webhook/$IC_WEBHOOK_TOKEN -H 'Content-Type: application/json' -d @examples/after-call-sample.json`.
 
-The Next.js route handler in `examples/nextjs/app/api/ic-webhook/[token]/route.ts` shows the whole receiver: path token, size cap, parse, de-duplicate, respond, then read the call with `after()`.
+The Next.js route handler in `examples/nextjs/app/api/ic-webhook/[token]/route.ts` shows the whole receiver: path token, size cap, parse, check, upsert, remember, respond, then read the call with `after()`.
 
 ## Receiving the First Alert webhook
 
 Webhooks are how your integration hears about new calls and alerts: the After Call webhook for every call, the First Alert webhook for each alert as it fires. Subscribe to them; don't poll the API for new data.
 
-The First Alert webhook posts the alert that fired: the alert id, the rule, the location, the call and the time. Read only the alert id, answer 2xx at once, then fetch the alert and its call with a frontline integration user in every alert group:
+The First Alert webhook posts the alert that fired: the alert id, the rule, the location, the call and the time. **The First Alert payload is not final yet.** `parseFirstAlertEvent` returns a `FirstAlertEvent`: `alertId` (letters, digits, `-` and `_`, at most 128 characters, kept as sent, under `alert_id`, else `alert.id`, else `id`; the first present decides, and anything else is refused), and `rule`, `locationId`, `callId` and `timestamp` when the delivery carries them in the shapes known today; `raw` holds the whole payload. Take the alert id, answer 2xx at once, then fetch the alert and its call with a login that is in every alert group:
 
 ```ts
-const alertId = alertIdFrom(await request.text());   // parseFirstAlertEvent(body).alertId; see examples/nextjs/app/api/ic-alert-webhook/[token]/route.ts
-if (alertId && !(await alertDedup.isDuplicate(alertId))) {  // a second Deduplicator, keyed on the alert id
+const event = parseFirstAlertEvent(await request.text());       // WebhookPayloadError (400): no valid alert id
+if (!(await alertDedup.seen(event))) {                           // a second Deduplicator
+  await alertQueue.put(event.alertId);                           // durable; answer 5xx if this fails
+  await alertDedup.remember(event);                              // after the write
   after(async () => {
-    const alert = await ic.getAlert(alertId, { withCall: true });   // null when this login can't see it
+    const alert = await ic.getAlert(event.alertId, { withCall: true });   // null when this login can't see it
     if (alert?.id && alert.call_id) await pageOnCallManager(alert.id, alert.call_id);   // ids only
   });
 }
@@ -223,7 +237,10 @@ If your receiver was unavailable, read the window you missed once and skip alert
 
 ```ts
 for await (const a of ic.iterAlerts({ dateFrom: new Date(wentDown.getTime() - 30 * 60_000), dateTo: cameBack })) {
-  if (a.id && !(await alertDedup.isDuplicate(a.id))) await handleAlert(a.id);
+  if (a.id && !handled.has(a.id)) {          // your own store of handled alert ids
+    handled.add(a.id);
+    await handleAlert(a.id);
+  }
 }
 ```
 
@@ -243,7 +260,7 @@ const phoneSystem = ConnectorSpec.netsapiens("https://pbx.example.com/ns-api/v2"
 
 const customer = await admin.accounts.createCustomer({
   companyId: savedCompanyId,                 // null the first time; store customer.companyId and pass it on re-runs
-  companyName: "Riverbend Dental",
+  companyName: "Riverbend Auto Group",
   admin: { email: "pat.lee@example.com", firstName: "Pat", lastName: "Lee", phoneNumber: "+15555550100" },
   team: { name: "Riverbend - Main", street: "1 River Rd", city: "Springfield", state: "IL", country: "US", zipcode: "62701", vertical: "<vertical id or key>" },
   connector: phoneSystem,                    // used for the team and for Management
@@ -292,7 +309,17 @@ Optional settings go in one options object as the last argument; names are the c
 | `syncLines(customer, { dryRun? })` | Makes every line list match the people. Someone with After Call and one line who reads back as `other` keeps their line and is listed under `other` | changes |
 | `offboardCustomer(customer, { deactivateCompany? })` | Pauses webhooks, stops every connector, deactivates integration users and the company | summary |
 
-Every helper that takes `customer` also takes a company id. `team` is a `Team`, its location id or its name. Lines need a **running** connector: a refused mapping throws `AccountError` whose `.cause` is `ExtensionMappingError`, and no invitation is sent. An extension belongs to one location only: a clash throws `ConflictError` with the message "Extension is already monitored at another location."
+Every helper that takes `customer` also takes a company id. `team` is a `Team`, its location id or its name. Lines need a **running** connector: a refused mapping throws `AccountError` whose `.cause` is `ExtensionMappingError`, and no invitation is sent. An extension belongs to one location only. A line another location already holds reaches you as **`AccountError` → `ExtensionMappingError` → `ConflictError`** (message "Extension is already monitored at another location.", the clashing numbers on `.extensions`). Use `AccountError.find` instead of walking the chain:
+
+```ts
+try {
+  await admin.accounts.addBaseUser(customer, person, { team, line: "2101" });
+} catch (err) {
+  if (!(err instanceof AccountError)) throw err;
+  const clash = err.find(ConflictError);       // undefined when the stop had another cause
+  if (clash) console.log("already captured at another location:", clash.extensions);
+}
+```
 
 A customer built with 0.1.x is not converted: `getCustomer` lists what its layout is missing in `pending`.
 
@@ -378,6 +405,26 @@ What the SDK does for you on these:
 - The connector dry run and the webhook tests return only `success` and the HTTP status.
 - `client.intelligence` holds the read helpers; the same methods are also on the client itself. `client.accounts` and `client.conversations` are the two layers above.
 
+## Retries
+
+One policy, the same in every SDK:
+
+| Situation | What the client does |
+|---|---|
+| Network failure (no connection, timeout) or 5xx on a read, update, delete, or user create (which carries an idempotency key, reused on every try) | Retries up to `maxRetries` (3) times with exponential backoff and jitter: about 0.5, 1 and 2 seconds plus up to half again |
+| The same on sign-in | Retried the same way |
+| Token renewal | The refresh token is sent again **only** after a 429 (the server did not use it) or after a failure where the request provably never left this machine (see below). Any other outcome (a 5xx, a failure after the request left, an unreadable answer) may have used it: it is never resent, and the client signs in instead |
+| Network failure or 5xx on any other create | Not retried: the error is thrown, so nothing is created twice |
+| 429 with `Retry-After` within the limit (60 s; for sign-in, `loginRateLimitWait`, default 60 s) | Waits `Retry-After` (backoff when absent), then retries; sign-in waits once |
+| 429 with `Retry-After` above the limit | Throws `RateLimitError` at once with `retryAfter` set; it never waits first and then fails |
+| 401 on a request | Renews the token once and retries |
+
+**Which fetch failures "never left".** Node's `fetch` reports a failure as a `TypeError("fetch failed")` whose `cause` carries a code. The SDK treats a failure as *never left this machine* only when every code found says so: `ENOTFOUND`, `EAI_AGAIN`, `EAI_FAIL`, `ECONNREFUSED`, `ENETUNREACH`, `EHOSTUNREACH` (no address, no route, nothing listening), `UND_ERR_CONNECT_TIMEOUT` (no connection made in time), `ERR_INVALID_URL` and the TLS certificate refusals (`CERT_HAS_EXPIRED`, `DEPTH_ZERO_SELF_SIGNED_CERT`, `SELF_SIGNED_CERT_IN_CHAIN`, `UNABLE_TO_VERIFY_LEAF_SIGNATURE`, `UNABLE_TO_GET_ISSUER_CERT_LOCALLY`, `ERR_TLS_CERT_ALTNAME_INVALID`), all of which stop before the request is written. Everything else *may have left*: a reset or closed socket (`ECONNRESET`, `EPIPE`, `UND_ERR_SOCKET`), a timeout after the connection was made (`UND_ERR_HEADERS_TIMEOUT`, `UND_ERR_BODY_TIMEOUT`, `ETIMEDOUT`, and the SDK's own per-attempt timeout), a body that cannot be read, a failure with no code, or a mix of codes. When in doubt it is "may have left". `NetworkError.requestSent` is `false` only in the first case.
+
+**Bounds.** One API request, including the sign-in or token renewal it needs and every retry and wait, never runs past **`deadline`** (default **120 seconds**). When the time left cannot cover the next wait, the client stops at once: `RateLimitError` (with `retryAfter`) after a 429, `NetworkError` with `kind` `"timeout"` after network failures, or the last 5xx as an `ApiError`. Each attempt is aborted after `timeout` (30 s) or the time left, whichever is less. Helpers that make many requests (`createCustomer`) apply the deadline to each request. Connector settle waits are not counted: they have their own `timeout` (600 s). Inside a web request, pass a smaller `deadline` (for example 10), `loginRateLimitWait: 0` and `maxRetries: 1`.
+
+**Checks first.** Every helper of both layers checks its arguments, types included, before it signs in or sends anything. Bad input throws `InvalidRequestError` with no request made, so it costs no sign-in. Lists passed as `teams`, `userIds` or `phrases` may be any iterable and are read once.
+
 ## Filters and validation
 
 The API ignores parameters it doesn't know and returns unfiltered data. The SDK accepts only the documented filters and checks them **before** sending:
@@ -389,27 +436,31 @@ The API ignores parameters it doesn't know and returns unfiltered data. The SDK 
 
 ## Errors
 
+The error tree is the same in every SDK language:
+
 ```
 IntelligenceCloudError
-├── ApiError (status, code, message, requestId, operationId, serverMessage)
-│   ├── AuthError            401 (MfaRequiredError: MFA on; PasswordExpiredError: password expired)
-│   ├── NotFoundError        404, also for records outside your login's scope
-│   ├── ConflictError        409 (extensions: the refused extensions on a number conflict; code company_name_conflict)
-│   ├── ValidationError      400, 422
-│   └── RateLimitError       429 after retries (retryAfter in seconds)
-├── InvalidRequestError      bad input, refused by the SDK before sending (FilterError is an alias)
-├── WrongLoginError          an account helper with a user login, or a conversation helper with an administrator login
-├── FrontlineRequiredError   conversation data requested with an admin login (client.intelligence)
-├── AccountError             an account helper stopped part-way (step, result, cause); run it again
-├── ConnectorError           connector ended in error (stateReason)
-├── ConnectorTimeoutError    a new connector did not settle in time
-├── ExtensionMappingError    a helper could not map a user's numbers (userId, cause)
-└── WebhookPayloadError      body isn't a JSON object, or a malformed After Call or First Alert event (400)
-    └── PayloadTooLargeError body over 256 KB (413)
+├─ ApiError (status, code, serverMessage, requestId, operationId)
+│   ├─ AuthError (401: sign-in failed, or the token could not be renewed)
+│   │   ├─ MfaRequiredError (the integration user's company has MFA on)
+│   │   └─ PasswordExpiredError
+│   ├─ NotFoundError (404: not found, or outside what this login can see)
+│   ├─ ConflictError (409: duplicate, already active or inactive, extension held elsewhere; .extensions)
+│   ├─ ValidationError (400, 422)
+│   ├─ RateLimitError (429; .retryAfter)
+│   └─ NetworkError (status 0; .kind transport | timeout | decoding; .requestSent; the underlying error is not attached)
+├─ InvalidRequestError (bad input, refused before sending; FilterError is an alias)
+├─ WrongLoginError (the other kind of login is needed; the message says which)
+│   └─ FrontlineRequiredError (client.intelligence asked for conversation data with an admin login)
+├─ ConnectorError (a connector ended in error; .stateReason)
+│   └─ ConnectorTimeoutError (a new connector did not settle in time)
+├─ ExtensionMappingError (numbers not mapped; .userId, .cause)
+├─ AccountError (an account helper stopped part-way; .step, .result, .cause, .find(ErrorClass))
+└─ WebhookPayloadError (a webhook body is not JSON or is malformed: answer 400)
+    └─ PayloadTooLargeError (over 256 KB: answer 413)
 ```
 
-- 429 and 5xx are retried up to 3 times with backoff and jitter, honouring `Retry-After` up to 60 seconds (a longer `Retry-After` is thrown at once). A `POST` is retried on 5xx only when it carries an `Idempotency-Key`.
-- The API's different error shapes are normalised into `status`, `code` and `requestId`. The exception text (`message`) never carries the server's error text, which can echo phone numbers or names: it reads e.g. `HTTP 422 VALIDATION_ERROR (request_id …)`. The server's text is on `serverMessage`.
+- The API's different error shapes are normalised into `status`, `code` and `requestId`. The exception text (`message`) never carries the server's error text, which can echo phone numbers or names: it reads e.g. `HTTP 422 VALIDATION_ERROR (request_id …)`. The server's text is on `serverMessage`; keep it out of logs.
 - Log `status`, `code` and `requestId`, not exception text or response bodies.
 - The text of a 409 on number mappings is replaced with "Extension is already monitored at another location." and `extensions` lists the requested extensions that were refused.
 - Show your own messages to end users.
@@ -425,6 +476,150 @@ try {
   else throw err;
 }
 ```
+
+## Testing your code
+
+`@intelligence-cloud/sdk/testing` is a supported fake API: run your code and CI with no account and no network. `api.client({ role: "admin" | "user", ...options })` returns a real `Client` wired to it.
+
+```js
+import assert from "node:assert/strict";
+import { AccountError, ValidationError } from "@intelligence-cloud/sdk";
+import { FakeAPI } from "@intelligence-cloud/sdk/testing";
+
+const person = { email: "sam.ortiz@example.com", firstName: "Sam", lastName: "Ortiz" };
+
+export async function testAddsABaseUser() {
+  const api = new FakeAPI();
+  const seeded = await api.seedCustomer();                 // "Riverbend Auto Group": fictional data
+  const admin = api.client({ role: "admin" });
+  const team = seeded.customer.teams[0];
+  const member = await admin.accounts.addBaseUser(seeded.customer, person, { team, line: "2109" });
+  assert.equal(member.license, "base_user");
+  assert.ok(api.writes.some(([method, path]) => method === "POST" && path === `/companies/${seeded.companyId}/users`));
+  assert.equal(api.faNumbers(team.locationId).at(-1), "2109");
+  const start = api.requests.length;
+  await admin.accounts.addBaseUser(seeded.customer, person, { team, line: "2109" });
+  assert.deepEqual(api.writesSince(start), []);             // safe to re-run
+}
+
+export async function testReadsTodaysCalls() {
+  const api = new FakeAPI();
+  const ids = api.seedCalls(3);
+  const briefs = await api.client({ role: "user" }).conversations.calls();
+  assert.deepEqual(briefs.map((b) => b.id), ids);
+  assert.ok(briefs[0].callerNumber.startsWith("***"));
+}
+
+export async function testResumesAfterAStop() {
+  const api = new FakeAPI();
+  const seeded = await api.seedCustomer();
+  const admin = api.client({ role: "admin" });
+  const team = seeded.customer.teams[0];
+  api.failWrite(2);                                         // the second write of the next call fails
+  const err = await admin.accounts.addBaseUser(seeded.customer, person, { team, line: "2109" }).catch((e) => e);
+  assert.ok(err instanceof AccountError && err.find(ValidationError));
+  const again = await admin.accounts.addBaseUser(seeded.customer, person, { team, line: "2109" });
+  assert.equal(again.userId, err.result.userId);            // running it again continues
+}
+```
+
+| `FakeAPI` | Does |
+|---|---|
+| `new FakeAPI({ connectorOutcome = "active", role = "admin", strict = true })` | A new, empty fake |
+| `client({ role?, ...clientOptions })` | A real `Client` (role "admin" or "user"); waits do not sleep unless you pass `sleep`. `fetch` is refused |
+| `await seedCustomer({ teams = 1, people = true })` | Riverbend Auto Group through the account layer: teams, Management, two Base Users per team, one manager. Returns `SeededCustomer` (`customer`, `companyId`, `baseUsers`, `managers`) |
+| `seedCalls(n = 3, { locationId, day, alerts = true, tasks = true })` | Fictional calls with details, tasks and alerts (555-01xx numbers). Returns the call ids, newest first |
+| `connectorOutcome` | `"active"`, `"connected"`, `"error"` or `"stuck"` (never settles) for connectors created from now on |
+| `failNext({ status, network, method, path, retryAfter })` | The next matching request fails once: an HTTP status, or `network: "connect"` (never left), `"read_timeout"`, `"write_timeout"` or `"undecodable"`. A renewal that fails any way but "connect" has used its token |
+| `failWrite(nth = 1, status = 400)`, `networkDown(down = true)`, `rateLimit(count = 1, retryAfter = 1)`, `expireAccessTokens()` | Simpler knobs: the nth write fails; no network; 429s; every access token expires (the next call renews) |
+| `requests`, `writes`, `writesSince(start)`, `count(method, pathRegex)`, `resetLog()`, `authLog` | The request log (sign-in and renewal are in `authLog`: "login", "refresh", and "refresh_reused" when a used refresh token was sent again, which ends every session of that login, as on the platform) |
+| `products(uid, lid)`, `numbers(uid, connectorId?)`, `faNumbers(lid)`, `ihNumbers(lid)`, `groupMembers(lid, name)` | State to assert on |
+
+That table is the whole supported surface; anything else on `FakeAPI` starts with an underscore (or is the client's wiring) and may change.
+
+**Strict mode** (`strict: true`) answers with the API's error shape when a request is not what the published spec defines: an unknown path or method (404); an unknown query parameter, or a query value of the wrong type (whole number, true/false), outside its enum or range, or not in its format (uuid, date-time) (400); a body missing a required top-level field, carrying a top-level field the spec does not define, or with a top-level value of the wrong JSON type, including the items of a top-level list (422). It does **not** check enums or formats in bodies, nested objects, rules that join several fields, or how the platform searches and sorts, and it can only refuse what the spec states. Code that passes against it still needs one run against a test company before release.
+
+## Running helpers from more than one process
+
+Within one client, the helpers that write run one at a time (each waits for the one before). Across clients and processes nothing serialises them: account helpers read, merge and write whole lists, so two of them changing the same customer at once can each read the old list and write back their own version, and one change is lost; two runs of `createCustomer` for a new customer can create it twice. Run at most one account helper per customer at a time. On one machine, a lock file is enough:
+
+```js
+import { open, unlink } from "node:fs/promises";
+
+export async function withCustomerLock(companyId, fn) {
+  const path = `/tmp/ic-customer-${companyId}.lock`;
+  for (;;) {
+    try {
+      const handle = await open(path, "wx");               // fails while another process holds the lock
+      await handle.close();
+      break;
+    } catch (err) {
+      if (err.code !== "EEXIST") throw err;
+      await new Promise((r) => setTimeout(r, 200));         // wait for the other process
+    }
+  }
+  try {
+    return await fn();
+  } finally {
+    await unlink(path);
+  }
+}
+
+await withCustomerLock(companyId, () => admin.accounts.addBaseUser(companyId, person, { team, line: "2101" }));
+```
+
+A process that dies while holding the file leaves it behind: delete a lock file older than your longest helper run. Across several machines, use your database. With PostgreSQL (`pg`), an advisory lock held for the length of a transaction:
+
+```js
+export async function withCustomerLock(pool, companyId, fn) {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", ["ic-customer:" + companyId]);
+    const result = await fn();                              // released when the transaction ends
+    await client.query("COMMIT");
+    return result;
+  } catch (err) {
+    await client.query("ROLLBACK");
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+```
+
+For a new customer, lock on a key you already have (your own account id) until `createCustomer` returns and you have stored `companyId`.
+
+## How many requests
+
+Measured against `@intelligence-cloud/sdk/testing` with a fresh client (one `GET /me` included, sign-in not counted); a test pins these numbers, and they are the Python SDK's. The published limits are **5 requests a second per user, bursts of 20, and 50,000 a day per company**.
+
+| Helper | 1-team customer | 10-team customer |
+|---|---|---|
+| `createCustomer` (first run, one team) | 35 | 35 |
+| `addTeam` (the 2nd team; the 10th team) | n/a | 21; 21 (224 for all ten teams) |
+| `createCustomer`, re-run | 19 | 19 |
+| `addBaseUser` (customer passed as a company id) | 36 | 90 |
+| `addBaseManager` (on every team) | 29 | 137 |
+| `activateAlerts` | 14 | 86 |
+| `calls` (one page) | 2 | 2 |
+| `brief` | 3 | 3 |
+
+The counts assume two Base Users per team and one manager, a connector that settles at its first check, and the customer passed as an object to `addTeam`. **Each further 10 seconds a new connector takes to settle adds one request per connector** (one status check). At 5 a second a 10-team `addBaseManager` takes about 30 seconds; the client's retries absorb short 429 bursts.
+
+## Examples
+
+The examples are in the source download and the source repository, not in the npm package. Each uses the fictional customer Riverbend Auto Group.
+
+| File | Shows | Sign-in |
+|---|---|---|
+| `examples/node/basic.mjs` | Sign in, count calls, read one | user |
+| `examples/node/create-customer.mjs` | Create a customer, add a Base User and a Base Manager, switch the alerts on (dry run unless `--apply`; phrase lists from the files in `IC_THREAT_PHRASES_FILE` and `IC_UPSET_PHRASES_FILE`, optional) | administrator |
+| `examples/node/my-day.mjs` | A person's day: today's call briefs, open tasks and alerts, with masked numbers and no content in logs | user (the person's own login) |
+| `examples/nextjs` | An After Call and a First Alert receiver (parse, check, upsert, remember, respond) and a calls page | user (worker) |
+| `examples/after-call-sample.json` | A sample After Call event for local tests | none |
+
+Administrator examples read `IC_ADMIN_EMAIL` and `IC_ADMIN_PASSWORD`; the others read `IC_USER_EMAIL` and `IC_USER_PASSWORD`.
 
 ## Secrets
 

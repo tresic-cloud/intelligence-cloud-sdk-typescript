@@ -19,7 +19,7 @@ const threat = phrases("IC_THREAT_PHRASES_FILE");
 const upset = phrases("IC_UPSET_PHRASES_FILE");
 const spec = {
   companyId: process.env.IC_COMPANY_ID || null, // store customer.companyId after the first run
-  companyName: "Riverbend Dental",
+  companyName: "Riverbend Auto Group",
   admin: { email: "pat.lee@example.com", firstName: "Pat", lastName: "Lee", phoneNumber: "+15555550100" },
   team: {
     name: "Riverbend - Main", street: "1 River Rd", city: "Springfield", state: "IL", country: "US", zipcode: "62701",
@@ -55,7 +55,7 @@ try {
   await admin.accounts.addBaseUser(customer, user, { team, line: "2101", invite: false });
   await admin.accounts.addBaseManager(customer, manager, { teams: [team], line: "2001", invite: false });
   const result = await admin.accounts.activateAlerts(customer);
-  console.log("alerts switched on:", result.switchedOn.length, "teams skipped:", result.skipped.length);
+  console.log("alerts switched on:", result.switchedOn.length, "teams with no manager yet:", result.noManager.length);
   console.log("invitations sent:", (await admin.accounts.sendInvitations(customer)).length);
 } catch (err) {
   if (err instanceof AccountError) {

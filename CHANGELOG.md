@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.3.0 (2026-12-01)
+
+The TypeScript SDK matches the Python reference for 0.3.0.
+
+### What changed for callers
+
+- **Bad input never reaches the network.** Every helper of `client.accounts` and `client.conversations` checks its arguments, types included, before it signs in or sends anything. A 40-day window, `limit: 500` or `alerts({ status })` throw `InvalidRequestError` with no request made, even with the network down, and cost no sign-in. `teams`, `userIds` and `phrases` may be any iterable and are read once.
+- **Token renewal never resends a refresh token that may have been used.** It is sent again only after a 429 or a failure where the request provably never left this machine; after a 5xx, a failure after the request left, or an unreadable answer the client signs in instead. Sending a used refresh token ends every session of the login. Which `fetch` failures count as "never left" is written in the README ("Retries"): the codes `ENOTFOUND`, `EAI_AGAIN`, `ECONNREFUSED`, `ENETUNREACH`, `EHOSTUNREACH`, `UND_ERR_CONNECT_TIMEOUT`, `ERR_INVALID_URL` and the TLS certificate refusals; everything else may have left.
+- **`new Client({ deadline: 120 })`** bounds one API request, with its sign-in, renewal, retries and waits; when the time left cannot cover the next wait it stops at once (`RateLimitError`, `NetworkError` kind `"timeout"`, or the last 5xx). Each attempt is aborted after `timeout` or the time left. `clock` and `sleep` replace the clock and the wait in tests.
+- **One retry policy, written down** (README "Retries"). 0.2.0 did not retry sign-in at all: network failures and 5xx are now retried on sign-in too, and on token renewal when the request never left. A 429 whose `Retry-After` is longer than the wait limit throws `RateLimitError` at once with `retryAfter` (a sign-in 429 with `Retry-After: 120` used to wait 60 seconds and then fail). User creation keeps retrying with its idempotency key.
+- **One error tree in every SDK language** (README "Errors"). New `NetworkError` (an `ApiError` with status 0; `kind`, `requestSent`; the underlying error is not attached). `ConnectorTimeoutError` is a `ConnectorError`; `FrontlineRequiredError` is a `WrongLoginError`. `AccountError.find(ErrorClass)` returns the first error of that class in the cause chain: a clashing line is `AccountError` → `ExtensionMappingError` → `ConflictError`. `AccountError<T>` carries the helper's result type.
+- **Events: store by call id and upsert.** A later After Call delivery for the same call can carry newer data. `Deduplicator.seen(event)` only checks whether this exact delivery (event type, location, call id and the SHA-256 of the canonical JSON body) was remembered; `Deduplicator.remember(event)` records it and is called after your durable write, so a delivery whose storage failed is processed when it is retried. Both take an event, a parsed body or the raw body; a plain id is refused. `upsertKey(event)` (also `Deduplicator.upsertKey`) returns the call id (or alert id) to store under. The keys are the same text as the Python SDK's for the same event. The README receiver sections and the Next.js examples follow this order: parse, answer 2xx if seen, upsert, remember, answer 2xx; on a storage failure answer 5xx without remembering.
+- **First Alert payload is not final.** `parseFirstAlertEvent` accepts any id of letters, digits, `-` and `_` up to 128 characters, kept as sent (it used to accept only UUIDs and lower-case them); the first of `alert_id`, `alert.id`, `id` that is present decides, and a top-level `alert_id` that is not a string is an error; `raw` holds the whole payload.
+- **`@intelligence-cloud/sdk/testing`**: a supported fake API for your tests and CI (ESM and CommonJS, with types; not part of the main bundle). `FakeAPI.client({ role })`, fictional seed data (`seedCustomer`, `seedCalls`), failure knobs (`connectorOutcome`, `failNext` for each HTTP and network failure, `failWrite`, `networkDown`, `rateLimit`, `expireAccessTokens`), a request log and `authLog`, refresh-token reuse that ends every session as on the platform, and strict refusal of requests the published spec does not define, including query value types, enums and formats, and the JSON types of top-level body fields. README "Testing your code" lists the whole supported surface and its examples run as a test.
+- Connector waits count the check intervals as well as the clock, so a replaced `sleep` (tests) cannot spin for the whole timeout.
+- README: "Retries" with worst-case blocking time and the fetch failure mapping, "Testing your code", "Running helpers from more than one process" (with Node recipes), "How many requests" (pinned by a test, the same numbers as the Python SDK), the error tree, the examples table. SDK documentation links point to the SDK pages (https://docs.intelligence.cloud/sdk/, /sdk/quick-start, /sdk/reference, /sdk/events, /sdk/configuration, /sdk/downloads, /sdk/testing); API links stay https://docs.intelligence.cloud/api and https://docs.intelligence.cloud/reference. The examples ship in the source download, not the npm package, and the README says so.
+- Examples use one fictional customer, Riverbend Auto Group, and the variables `IC_ADMIN_EMAIL` / `IC_ADMIN_PASSWORD` and `IC_USER_EMAIL` / `IC_USER_PASSWORD`. `examples/node/create-customer.mjs` read a result field that does not exist (`skipped`); it now reads `noManager`.
+- `Conversations.window()` is marked internal.
+
+### Breaking changes
+
+| 0.2.0 | 0.3.0 |
+|---|---|
+| `Deduplicator.isDuplicate(id)` (and `seen(id)`) checked and recorded in one call, keyed on the call id | Removed, with no alias: `seen(event)` checks, `remember(event)` records after your write. A plain id throws `InvalidRequestError` |
+| A custom `DedupStore` had `checkAndAdd(key)` | It needs `has(key)` and `add(key)` (both may be async) |
+| `ConnectorTimeoutError` was not a `ConnectorError` | It is: a `catch` on `ConnectorError` now catches timeouts too (test `ConnectorTimeoutError` first to tell them apart) |
+| `FrontlineRequiredError` derived from `IntelligenceCloudError` only | It is a `WrongLoginError` |
+| A network failure threw `ApiError` (status 0) holding the underlying error as `cause` | It throws `NetworkError` (still an `ApiError`, status 0) with no `cause` |
+| Sign-in was not retried | Network failures and 5xx are retried on sign-in |
+| No overall time limit | `deadline: 120` seconds per API request (sign-in, renewal, retries and waits included); raise it for long Retry-After waits |
+| A sign-in 429 always waited `loginRateLimitWait` once | It waits only when `Retry-After` fits in that limit; otherwise it throws at once |
+| A refresh was retried after a 5xx or any network failure | Only after a 429 or a failure where the request never left |
+| An id inside an app link could be any string | Links carry only ids of letters, digits, `-` and `_`; `reference()` refuses others and briefs with such an id get `link: null` |
+| `parseFirstAlertEvent` refused non-UUID ids and lower-cased ids | Ids of letters, digits, `-` and `_` (at most 128), kept as sent |
+| Conversation and account helpers signed in before checking arguments | They check first; with a bad argument no request is sent (your mocks may see fewer requests) |
+| `AccountError.result` was `unknown` | `AccountError<T>`: typed as the helper's result |
+| The examples read `IC_DATA_EMAIL` and `IC_DATA_PASSWORD` | `IC_USER_EMAIL` and `IC_USER_PASSWORD` |
+
 ## 0.2.0 (2026-11-29)
 
 Two new layers. `client.accounts` replaces `client.workflows`; `client.conversations` is new. Every generated resource method and every `client.intelligence` helper keeps its name and behaviour. The TypeScript SDK now matches the Python reference.
