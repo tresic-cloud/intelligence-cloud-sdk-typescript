@@ -91,6 +91,27 @@ function param(p) {
   return out;
 }
 
+// The top-level rules of a request body, for the testing module's strict mode: required fields and, per
+// field, the JSON type and (for a list) the type of its items. Nested objects are not described. Enums and
+// formats are left out of body rules, as in the Python SDK's bundled spec: a connector of a type the API
+// accepts but this SDK has no shortcut for must pass the fake.
+function valueRule(s0, withItems) {
+  const s = deref(s0 ?? {});
+  const out = {};
+  const t = s.type;
+  if (t) out.type = t;
+  if (withItems && s.items) out.items = valueRule(s.items, false);
+  return out;
+}
+function bodyRule(requestBody) {
+  const schema = requestBody?.content?.["application/json"]?.schema;
+  if (!schema) return null;
+  const s = deref(schema);
+  const props = {};
+  for (const [k, v] of Object.entries(s.properties ?? {})) props[k] = valueRule(v, true);
+  return { required: s.required ?? [], properties: props };
+}
+
 // ---------------------------------------------------------------- operations
 const operations = {};
 for (const [path, item] of Object.entries(doc.paths)) {
@@ -115,6 +136,7 @@ for (const [path, item] of Object.entries(doc.paths)) {
       headers: params.filter((p) => p.in === "header").map((p) => p.name),
       hasBody: Boolean(op.requestBody),
       bodyRequired: Boolean(op.requestBody?.required),
+      body: bodyRule(deref(op.requestBody ?? {})),
       response: success.length ? mergeShapes(success) : null,
       summary: op.summary ?? "",
     };
