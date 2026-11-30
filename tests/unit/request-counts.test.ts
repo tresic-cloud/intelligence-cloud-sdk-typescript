@@ -1,0 +1,79 @@
+// Pins how many requests the common helpers make, measured against the fake (sign-in not counted). The
+// README's "How many requests" table quotes these numbers: change both together. The numbers are the
+// Python SDK's: the same helpers make the same requests in every language.
+import { describe, expect, it } from "vitest";
+import { ConnectorSpec, type CustomerSpec } from "../../src/index.js";
+import { FakeAPI } from "../../src/testing/index.js";
+
+// helper -> [1-team customer, 10-team customer]; each measured with a fresh client, so GET /me is included
+const EXPECTED: Record<string, [number | null, number]> = {
+  create_customer: [35, 35],
+  "add_team (2nd team)": [null, 21],
+  "add_team (10th team)": [null, 21],
+  "create_customer, re-run": [19, 19],
+  add_base_user: [36, 90],
+  "add_base_manager (every team)": [29, 137],
+  activate_alerts: [14, 86],
+  "calls (one page)": [2, 2],
+  brief: [3, 3],
+};
+
+const spec = (): CustomerSpec => ({
+  companyName: "Riverbend Auto Group",
+  admin: { email: "pat.lee@example.com", firstName: "Pat", lastName: "Lee", phoneNumber: "+15555550100" },
+  team: { name: "Riverbend - Main", street: "100 River Rd", city: "Springfield", state: "IL", country: "US", zipcode: "62701", vertical: "service-providers" },
+  connector: ConnectorSpec.netsapiens("https://pbx.example.com/ns-api/v2", "riverbend1.example.com", "example-key"),
+  mfaOff: true,
+});
+
+async function measure(teams: number): Promise<Record<string, number | null>> {
+  const out: Record<string, number | null> = {};
+  let api = new FakeAPI();
+  let start = api.requests.length;
+  const cust = await api.client({ role: "admin" }).accounts.createCustomer(spec());
+  out.create_customer = api.requests.length - start;
+  out["add_team (2nd team)"] = out["add_team (10th team)"] = null;
+  for (let i = 1; i < teams; i++) {
+    start = api.requests.length;
+    await api.client({ role: "admin" }).accounts.addTeam(
+      cust,
+      { name: `Riverbend - Team ${i + 1}`, street: `${100 + i} River Rd`, city: "Springfield", state: "IL", country: "US", zipcode: "62701", vertical: "service-providers" },
+      ConnectorSpec.netsapiens("https://pbx.example.com/ns-api/v2", `riverbend${i + 1}.example.com`, "example-key"),
+    );
+    if (i === 1) out["add_team (2nd team)"] = api.requests.length - start;
+    if (i === 9) out["add_team (10th team)"] = api.requests.length - start;
+  }
+  start = api.requests.length;
+  await api.client({ role: "admin" }).accounts.createCustomer({ ...spec(), companyId: cust.companyId });
+  out["create_customer, re-run"] = api.requests.length - start;
+
+  api = new FakeAPI();
+  const seeded = await api.seedCustomer({ teams }); // two Base Users per team and one manager on every team
+  start = api.requests.length;
+  // by company id, as most callers store it: the layout is read first
+  await api.client({ role: "admin" }).accounts.addBaseUser(seeded.companyId, { email: "sam.ortiz@example.com", firstName: "Sam", lastName: "Ortiz" }, { team: seeded.customer.teams[0]!.locationId, line: "2999" });
+  out.add_base_user = api.requests.length - start;
+  start = api.requests.length;
+  await api.client({ role: "admin" }).accounts.addBaseManager(seeded.customer, { email: "lee.park@example.com", firstName: "Lee", lastName: "Park" }, { teams: [...seeded.customer.teams], line: "2002" });
+  out["add_base_manager (every team)"] = api.requests.length - start;
+  start = api.requests.length;
+  await api.client({ role: "admin" }).accounts.activateAlerts(seeded.customer);
+  out.activate_alerts = api.requests.length - start;
+
+  const ids = api.seedCalls(3);
+  start = api.requests.length;
+  await api.client({ role: "user" }).conversations.calls();
+  out["calls (one page)"] = api.requests.length - start;
+  start = api.requests.length;
+  await api.client({ role: "user" }).conversations.brief(ids[0]!);
+  out.brief = api.requests.length - start;
+  return out;
+}
+
+describe("request counts", () => {
+  it.each([[0, 1], [1, 10]] as const)("column %i (%i team(s)) matches the Python SDK", async (col, teams) => {
+    const got = await measure(teams);
+    const want = Object.fromEntries(Object.entries(EXPECTED).map(([k, v]) => [k, v[col]]));
+    expect(got).toEqual(want);
+  });
+});

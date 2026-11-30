@@ -11,7 +11,7 @@ import {
   maskNumber,
   parseFirstAlertEvent,
 } from "../../src/index.js";
-import { FakeApi, id } from "./fake.js";
+import { FakeAPI, newId as id } from "../../src/testing/index.js";
 
 const LOC = "0193b6c2-6b29-7a51-b0e4-1c8f3d5e7a02";
 const MGMT = "0193b6c2-6b29-7a51-b0e4-1c8f3d5e7a03";
@@ -27,34 +27,34 @@ function callRow(i = 0, kw: Record<string, unknown> = {}) {
   };
 }
 
-let api: FakeApi;
+let api: FakeAPI;
 
 beforeEach(() => {
-  api = new FakeApi({ role: "frontline_user" });
-  api.meExtra = { email: "jordan.reyes@example.com", first_name: "Jordan", last_name: "Reyes", company_id: id(), location_ids: [LOC] };
-  api.visibleLocations = [
+  api = new FakeAPI({ role: "user" });
+  api._meExtra = { email: "jordan.reyes@example.com", first_name: "Jordan", last_name: "Reyes", company_id: id(), location_ids: [LOC] };
+  api._visibleLocations = [
     { id: LOC, location_name: "Riverbend - Main" },
     { id: MGMT, location_name: "Riverbend Auto Group - Management" },
   ];
-  api.callRows = [callRow()];
-  api.callDetails.set(CALL, {
+  api._callRows = [callRow()];
+  api._callDetails.set(CALL, {
     ...callRow(),
     analysis: { summary: { text: SUMMARY, key_points: ["Billed twice"], action_items: ["Refund"] }, sentiment: { overall: "negative" }, topics: [{ name: "Billing" }] },
     tasks: [{ id: id(), title: "Call back", status: "pending", due_date: "2026-11-03" }],
     vcon: { recording_url: "https://media.example.com/rec?sig=SECRET", recording_url_expires_at: "2026-11-02T18:41:07Z" },
   });
-  api.alertRows = [
+  api._alertRows = [
     {
       id: ALERT, call_id: CALL, call_date: "2026-11-02T16:41:07Z", caller_name: "Morgan Diaz", caller_number: "+15555550142",
       callee_name: "Jordan Reyes", callee_number: "2102", summary: SUMMARY, sentiment: "negative", sentiment_score: -46,
       keywords: ["Upset Customer"], topics: [],
     },
   ];
-  api.taskRows = [
+  api._taskRows = [
     { id: id(), title: "Call back", status: "pending", due_date: "2026-11-03", call_id: CALL },
     { id: id(), title: "Done", status: "done", call_id: CALL },
   ];
-  api.insights = {
+  api._insights = {
     stats: { total_calls: 10, answered_calls: 8, unanswered_calls: 2 },
     topic_call_volumes: [{ name: "Billing", slug: "billing", call_count: 4 }],
     trending_topics: [
@@ -65,7 +65,7 @@ beforeEach(() => {
 });
 
 /** Requests other than sign-in and the role check. */
-const dataRequests = () => api.calls.filter((x) => !x.path.startsWith("/auth/") && x.path !== "/me").map((x) => x.path);
+const dataRequests = () => api.requests.filter((x) => !x.path.startsWith("/auth/") && x.path !== "/me").map((x) => x.path);
 
 describe("conversation layer", () => {
   it("masks caller numbers by default", async () => {
@@ -132,7 +132,7 @@ describe("conversation layer", () => {
   });
 
   it("follows pages up to the limit", async () => {
-    api.callRows = Array.from({ length: 260 }, (_, i) => callRow(i));
+    api._callRows = Array.from({ length: 260 }, (_, i) => callRow(i));
     const conv = api.client().conversations;
     expect((await conv.calls({ limit: 150 })).length).toBe(150);
     expect(api.count("GET", "/calls")).toBe(2);
@@ -141,7 +141,7 @@ describe("conversation layer", () => {
 
   it("day window", async () => {
     await api.client().conversations.calls({ day: "2026-11-02", team: LOC });
-    const last = api.calls.at(-1)!;
+    const last = api.requests.at(-1)!;
     expect(last.path).toBe("/calls");
     expect(last.query.location_id).toBe(LOC);
     const span = Date.parse(last.query.date_to!) - Date.parse(last.query.date_from!);
@@ -150,7 +150,7 @@ describe("conversation layer", () => {
   });
 
   it("an administrator login gets WrongLoginError", async () => {
-    api.role = "reseller_admin";
+    api._role = "reseller_admin";
     const conv = api.client().conversations;
     const fns: (() => Promise<unknown>)[] = [
       () => conv.calls(), () => conv.me(), () => conv.teams(), () => conv.openTasks(), () => conv.alerts(),
@@ -221,9 +221,10 @@ describe("First Alert event", () => {
   it("parses the published shapes", () => {
     const flat = { alert_id: ALERT.toUpperCase(), rule_name: "Customer Threat", location_id: LOC, call_id: CALL, timestamp: "2026-11-02T16:46:12Z" };
     const ev = parseFirstAlertEvent(JSON.stringify(flat));
-    expect([ev.alertId, ev.rule, ev.locationId, ev.callId]).toEqual([ALERT, "Customer Threat", LOC, CALL]);
+    expect([ev.alertId, ev.rule, ev.locationId, ev.callId]).toEqual([ALERT.toUpperCase(), "Customer Threat", LOC, CALL]); // kept as sent
     expect(ev.timestamp).toEqual(new Date(Date.UTC(2026, 10, 2, 16, 46, 12)));
-    expect(String(ev)).toBe(`FirstAlertEvent(alertId='${ALERT}', timestamp='2026-11-02T16:46:12Z')`);
+    expect(String(ev)).toBe(`FirstAlertEvent(alertId='${ALERT.toUpperCase()}', timestamp='2026-11-02T16:46:12Z')`);
+    expect(ev.raw).toEqual(flat); // the whole payload, as received
     const nested = {
       alert: { id: ALERT }, rule: { name: "Upset Customer" }, location: { id: LOC },
       call: { id: CALL, caller_number: "+15555550142" }, fired_at: "2026-11-02T16:46:12Z",
@@ -234,10 +235,12 @@ describe("First Alert event", () => {
     expect(inspect(ev2)).not.toContain("5555550142");
     expect(JSON.stringify(ev2)).not.toContain("5555550142");
     expect(parseFirstAlertEvent({ id: ALERT }).rule).toBeNull();
+    // the payload is not final: any id of letters, digits, - and _ is accepted
+    expect(parseFirstAlertEvent('{"alert_id": "fa-12345"}').alertId).toBe("fa-12345");
   });
 
   it("refuses bad bodies", () => {
-    for (const bad of ["not json", "[1]", '{"alert_id": "not-a-uuid"}', "{}"]) {
+    for (const bad of ["not json", "[1]", '{"alert_id": ""}', '{"alert_id": 5}', "{}"]) {
       expect(() => parseFirstAlertEvent(bad)).toThrow(WebhookPayloadError);
     }
     expect(() => parseFirstAlertEvent(`{"alert_id": "${ALERT}", "pad": "${"x".repeat(MAX_EVENT_BYTES)}"}`)).toThrow(PayloadTooLargeError);
