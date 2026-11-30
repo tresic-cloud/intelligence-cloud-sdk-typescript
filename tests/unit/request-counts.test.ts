@@ -16,6 +16,9 @@ const EXPECTED: Record<string, [number | null, number]> = {
   add_base_user: [36, 90],
   "add_base_manager (every team)": [33, 168],
   activate_alerts: [18, 117],
+  "activate_alerts (company id)": [24, 150],
+  sync_lines: [11, 65],
+  license_report: [9, 36],
   "calls (one page)": [2, 2],
   brief: [3, 3],
 };
@@ -69,6 +72,18 @@ async function measure(teams: number): Promise<Record<string, number | null>> {
   start = api.requests.length;
   await api.client({ role: "user" }).conversations.brief(ids[0]!);
   out.brief = api.requests.length - start;
+  // each on a fresh customer, so the first run's writes are counted (activate_alerts by company id: the layout is read, then each team's groups and rules)
+  for (const [name, run] of [
+    ["activate_alerts (company id)", (a: ReturnType<FakeAPI["client"]>["accounts"], s: Awaited<ReturnType<FakeAPI["seedCustomer"]>>) => a.activateAlerts(s.companyId)],
+    ["sync_lines", (a: ReturnType<FakeAPI["client"]>["accounts"], s: Awaited<ReturnType<FakeAPI["seedCustomer"]>>) => a.syncLines(s.customer)],
+    ["license_report", (a: ReturnType<FakeAPI["client"]>["accounts"], s: Awaited<ReturnType<FakeAPI["seedCustomer"]>>) => a.licenseReport(s.customer)],
+  ] as const) {
+    const fresh = new FakeAPI();
+    const s = await fresh.seedCustomer({ teams });
+    const before = fresh.requests.length;
+    await run(fresh.client({ role: "admin" }).accounts, s);
+    out[name] = fresh.requests.length - before;
+  }
   return out;
 }
 

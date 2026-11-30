@@ -39,6 +39,49 @@ export function newId(): string {
   return `0193b6c2-${r}-7000-8000-${n}`;
 }
 
+/** A value in a field named `url` or `*_url` keeps its scheme and host; the path (which can be the secret) is masked. */
+function maskUrl(v: string): string {
+  const m = /^([a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^/?#]*)(.*)$/s.exec(v);
+  return m ? m[1] + (m[2] ? "/***" : "") : "***";
+}
+
+/** The request body as the log keeps it: keys and passwords masked at any depth, webhook addresses without their path. */
+function logBody(v: unknown, key = ""): unknown {
+  if (Array.isArray(v)) return v.map((x) => logBody(x, key));
+  if (v !== null && typeof v === "object") {
+    const base = maskedConfig(v) as Record<string, unknown>;
+    return Object.fromEntries(Object.entries(base).map(([k, x]) => [k, x === "***" ? x : logBody((v as Record<string, unknown>)[k], k)]));
+  }
+  if (typeof v === "string" && (key === "url" || key.endsWith("_url"))) return maskUrl(v);
+  return v;
+}
+
+/** The raw text of each top-level number in a JSON object (JSON.parse turns 2.5e1 into 25, an integer). */
+function topLevelNumbers(text: string): Map<string, string> {
+  const out = new Map<string, string>();
+  let depth = 0;
+  let key: string | null = null;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (ch === '"') {
+      let j = i + 1;
+      while (j < text.length && text[j] !== '"') j += text[j] === "\\" ? 2 : 1;
+      if (depth === 1 && key === null) key = JSON.parse(text.slice(i, j + 1)) as string;
+      else if (depth === 1) key = null;
+      i = j;
+    } else if (ch === "{" || ch === "[") depth++;
+    else if (ch === "}" || ch === "]") depth--;
+    else if (ch === "," && depth === 1) key = null;
+    else if (depth === 1 && key !== null && /[-0-9]/.test(ch)) {
+      const m = /^-?[0-9][0-9.eE+-]*/.exec(text.slice(i));
+      if (m) out.set(key, m[0]);
+      i += (m?.[0].length ?? 1) - 1;
+      key = null;
+    }
+  }
+  return out;
+}
+
 const res = (type: string, attrs: Rec) => ({ data: { type, attributes: attrs } });
 const page = (rows: Rec[], type?: string) => ({
   data: type ? rows.map((r) => ({ type, attributes: r })) : rows,
@@ -366,7 +409,7 @@ export class FakeAPI {
     return null;
   }
 
-  private _checkStrict(opId: string | null, method: string, path: string, query: URLSearchParams, body: any): Response | null {
+  private _checkStrict(opId: string | null, method: string, path: string, query: URLSearchParams, body: any, numbers: Map<string, string> = new Map()): Response | null {
     if (opId === null) return errorResponse(404, "NOT_FOUND", `${method} ${path} is not in the published API`);
     const op = (OPERATIONS as Record<string, OperationSpec>)[opId]!;
     const rules = new Map(op.query.map((q) => [q.name, q]));
@@ -389,7 +432,8 @@ export class FakeAPI {
           const extra = Object.keys(props).length ? Object.keys(body).filter((k) => !(k in props)).sort() : [];
           if (extra.length) return errorResponse(422, "VALIDATION_ERROR", `Unknown field(s): ${extra.join(", ")}`);
           for (const [name, value] of Object.entries(body)) {
-            const p = valueProblem(props[name], value, true);
+            const raw = numbers.get(name);
+            const p = raw !== undefined && /[.eE]/.test(raw) && [props[name]?.type ?? []].flat().includes("integer") ? "must be integer" : valueProblem(props[name], value, true);
             if (p) return errorResponse(422, "VALIDATION_ERROR", `${name}: ${p}`);
           }
         }
@@ -471,7 +515,7 @@ export class FakeAPI {
     const headers = new Headers(init.headers as HeadersInit);
     const opId = this._operation(method, path);
     if (this._strict) {
-      const refused = this._checkStrict(opId, method, path, url.searchParams, body);
+      const refused = this._checkStrict(opId, method, path, url.searchParams, body, init.body ? topLevelNumbers(String(init.body)) : undefined);
       if (refused) return refused;
     } else if (opId === null) {
       return errorResponse(501, "NOT_IMPLEMENTED", `${method} ${path} is not served by this fake`);
@@ -502,7 +546,7 @@ export class FakeAPI {
     this._requestRole = who[0];
     const query: Record<string, string> = {};
     url.searchParams.forEach((v, k) => (query[k] = v));
-    this.requests.push({ method, path, query, body: maskedConfig(body), operation: opId });
+    this.requests.push({ method, path, query, body: logBody(body), operation: opId });
     if (failure) return this._failureResponse(failure);
     if (method !== "GET" && this._failAt) {
       const [left, status] = this._failAt;

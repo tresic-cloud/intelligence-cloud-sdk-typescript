@@ -17,6 +17,7 @@ import {
 } from "./errors.js";
 import { buildQuery } from "./filters.js";
 import { pathArg } from "./util.js";
+import { checkBody } from "./bodycheck.js";
 import { project, projectKeepingUnknown, RECORDING_FIELDS } from "./projection.js";
 import { MemoryTokenStore, type TokenStore, type Tokens } from "./tokens.js";
 
@@ -279,6 +280,7 @@ export class Core {
     const op = OPERATIONS[operationId] as OperationSpec;
     const query = buildQuery(operationId, op.query, opts.query ?? {});
     const url = this.url(op, pathArgs, query);
+    if (op.hasBody) checkBody(operationId, op.body, opts.body); // the JSON types of the top-level fields: before any request
     if (op.method !== "GET") this.writes++;
     const res = await this.send(op.method, url, {
       body: op.hasBody ? opts.body ?? {} : undefined,
@@ -466,6 +468,7 @@ export class Core {
         budget: b,
         retry429: false,
         retryFailures: true,
+        networkUnsentOnly: true,
       });
       if (res.status === 429 && !waited && this.loginWaitS > 0) {
         // wait once, but only when the server's Retry-After fits the configured wait: a longer one fails
@@ -532,6 +535,8 @@ export class Core {
       retry429?: boolean;
       retryFailures?: boolean;
       onlyUnsent?: boolean;
+      /** Retry a network failure only when the request provably never left (a 5xx is still retried). */
+      networkUnsentOnly?: boolean;
     },
   ): Promise<RawResponse> {
     let idempotent = RETRY_METHODS.has(method) || Boolean(o.idempotencyKey);
@@ -563,7 +568,7 @@ export class Core {
           err.kind !== "decoding" &&
           idempotent &&
           attempt < this.maxRetries &&
-          !(o.onlyUnsent && err.requestSent)
+          !((o.onlyUnsent || o.networkUnsentOnly) && err.requestSent)
         ) {
           if (!(await this.wait(o.budget, this.backoff(attempt, null) ?? 0))) {
             throw new NetworkError("timeout", "deadline reached", err.requestSent);
@@ -600,7 +605,7 @@ export class Core {
     budget: Budget,
   ): Promise<RawResponse> {
     const remaining = this.remainingS(budget);
-    if (remaining <= 0) throw new NetworkError("timeout", "deadline reached", false);
+    if (remaining < 0.005) throw new NetworkError("timeout", "deadline reached", false); // too little time to send
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), Math.min(this.timeoutMs, remaining * 1000));
     let r: Response;

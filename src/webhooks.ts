@@ -70,7 +70,11 @@ export function parseAfterCallEvent(
   need(data, "is_test", (v) => typeof v === "boolean", "event");
   need(data, "location_id", isStr, "event");
   need(data, "timestamp", isStr, "event");
-  need(call, "id", isStr, "call");
+  const plain = (v: unknown, where: string) => {
+    if (typeof v !== "string" || !ID_RE.test(v)) throw new WebhookPayloadError(`${where} is not a plain id (letters, digits, "-" and "_", at most 128).`);
+  };
+  plain(call.id ?? (need(call, "id", isStr, "call")), "call.id");
+  plain(data.location_id, "location_id");
   need(call, "call_type", isStr, "call");
   need(call, "duration_seconds", (v) => typeof v === "number" && Number.isInteger(v), "call");
   return data as AfterCallSummaryEvent;
@@ -176,6 +180,8 @@ const wellFormed = (t: string): boolean => {
 };
 
 /** Refuses a repeated key inside one object: JSON.parse would hide it by keeping the last value. */
+const MAX_DEPTH = 64;
+
 function assertNoRepeatedKeys(text: string): void {
   const stack: ({ keys: Set<string>; expectKey: boolean } | "array")[] = [];
   let i = 0;
@@ -194,8 +200,10 @@ function assertNoRepeatedKeys(text: string): void {
       i = j + 1;
       continue;
     }
-    if (ch === "{") stack.push({ keys: new Set(), expectKey: true });
-    else if (ch === "[") stack.push("array");
+    if (ch === "{" || ch === "[") {
+      if (stack.length >= MAX_DEPTH) throw new WebhookPayloadError(`Body is nested more than ${MAX_DEPTH} levels deep.`);
+      stack.push(ch === "{" ? { keys: new Set(), expectKey: true } : "array");
+    }
     else if (ch === "}" || ch === "]") stack.pop();
     else if (ch === ",") {
       const top = stack[stack.length - 1];
@@ -207,7 +215,7 @@ function assertNoRepeatedKeys(text: string): void {
 
 /** Strings (and keys) must be well-formed Unicode; numbers must be finite. */
 function assertCleanValue(v: unknown, depth = 0): void {
-  if (depth > 200) throw new WebhookPayloadError("Body is nested too deeply.");
+  if (depth > MAX_DEPTH) throw new WebhookPayloadError(`Body is nested more than ${MAX_DEPTH} levels deep.`);
   if (typeof v === "string") {
     if (!wellFormed(v)) throw new WebhookPayloadError("Body holds a lone surrogate (not valid Unicode).");
   } else if (typeof v === "number") {
@@ -239,13 +247,18 @@ export function parseIJson(input: string | Uint8Array | ArrayBuffer): unknown {
     }
   }
   if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
+  try {
+    assertNoRepeatedKeys(text); // also the depth limit, before JSON.parse can recurse
+  } catch (e) {
+    if (e instanceof WebhookPayloadError) throw e;
+    throw new WebhookPayloadError("Body is not JSON.");
+  }
   let value: unknown;
   try {
     value = JSON.parse(text);
   } catch {
     throw new WebhookPayloadError("Body is not JSON.");
   }
-  assertNoRepeatedKeys(text);
   assertCleanValue(value);
   return value;
 }
@@ -283,7 +296,7 @@ export function parseFirstAlertEvent(
   // the first place that has an id decides: a top-level alert_id that is not a string is refused rather
   // than passed over for a nested one
   const rawId = "alert_id" in data ? data.alert_id : "id" in alert ? alert.id : data.id;
-  const alertId = typeof rawId === "string" ? rawId.trim() : null;
+  const alertId = typeof rawId === "string" ? rawId : null; // nothing is trimmed
   if (!alertId || !ID_RE.test(alertId)) {
     throw new WebhookPayloadError("Event has no valid alert id (letters, digits, '-' and '_', at most 128).");
   }
@@ -396,7 +409,7 @@ export async function deliveryKey(event: EventInput): Promise<string> {
     return `${e.type}:${e.location_id}:${e.call.id}:${await sha256Hex(canonicalJson(e))}`;
   }
   if (ev.kind === "first_alert") return `first_alert:${ev.event.alertId}:${await sha256Hex(canonicalJson(ev.event.raw))}`;
-  return `${ev.type}:${await sha256Hex(canonicalJson(ev.raw))}`;
+  return `${typeof ev.type === "string" ? ev.type : "unknown"}:${await sha256Hex(canonicalJson(ev.raw))}`;
 }
 
 /** Remembers delivery keys. `has` only checks; `add` records (after your durable write). */

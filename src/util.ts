@@ -83,8 +83,15 @@ export function isUuid(value: unknown): value is string {
  * request (a ".." would rewrite the URL: the request would hit another endpoint).
  */
 export function pathArg(value: unknown, name = "id"): string {
-  if (typeof value !== "string" || value === "" || value === "." || value === ".." || value.length > 128 || /[\/\\?#%\s\u0000-\u001f\u007f]/.test(value)) {
-    throw new InvalidRequestError(`${name}: an id of at most 128 characters without "/", "?", "#", "%", spaces, control characters, and not "." or ".."`);
+  if (
+    typeof value !== "string" ||
+    value === "" ||
+    value === "." ||
+    value === ".." ||
+    [...value].length > 128 || // code points, not UTF-16 units
+    /[\/\\?#%\s\u0000-\u001f\u007f-\u009f\ufeff]/.test(value)
+  ) {
+    throw new InvalidRequestError(`${name}: an id of at most 128 characters without "/", "?", "#", "%", whitespace (also at the ends: nothing is trimmed), control characters, and not "." or ".."`);
   }
   return value;
 }

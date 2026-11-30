@@ -403,7 +403,7 @@ function checkCustomerRef(customer: unknown): void {
     return;
   }
   if (typeof customer !== "string") throw new InvalidRequestError("customer: a Customer or a company id");
-  pathArg(customer.trim(), "customer");
+  pathArg(customer, "customer");
 }
 
 function checkTeamRef(team: unknown, required = true): void {
@@ -608,7 +608,7 @@ export class Accounts {
    * object is updated in place. A Customer that carries a location that is not in its company is refused.
    */
   private async resolve(customer: CustomerArg): Promise<Customer> {
-    if (typeof customer === "string" && customer.trim()) return this.getCustomer(customer.trim());
+    if (typeof customer === "string" && customer !== "") return this.getCustomer(customer);
     if (!customer || typeof customer !== "object") throw new InvalidRequestError("customer: a Customer or a company id");
     let locs: Row[];
     try {
@@ -641,12 +641,11 @@ export class Accounts {
   }
 
   /**
-   * Group and rule ids of these teams from a live listing made now, never from the object. A Customer read
-   * in this call (a company id was passed) is live already. A group in `need` that is missing is refused
-   * before any write.
+   * Group and rule ids of these teams from a live listing made now, never from the object (a company id
+   * included: the layout read does not list groups and rules again). A group in `need` that is missing is
+   * refused before any write.
    */
-  private async live(customer: CustomerArg, teams: Team[], need: GroupField[] = []): Promise<void> {
-    if (typeof customer === "string") return;
+  private async live(teams: Team[], need: GroupField[] = []): Promise<void> {
     for (const t of teams) {
       const fresh = await this.readTeam(t.locationId, t.name, t.kind);
       Object.assign(t.groups, fresh.groups);
@@ -1162,7 +1161,7 @@ export class Accounts {
     await this.verticalId(team.vertical);
     const settings = this.settingsFrom(alerts);
     const first = cust.teams.find((t) => t.name !== team.name);
-    if (first !== undefined) await this.live(customer, [first]);
+    if (first !== undefined) await this.live([first]);
     const made = newTeam("", team.name);
     let failure: Error | null = null;
     const run = this.run(made);
@@ -1220,7 +1219,7 @@ export class Accounts {
     await this.requireAdmin();
     const cust = await this.resolve(customer);
     const teams = this.teamsOf(cust, options?.team);
-    await this.live(customer, teams);
+    await this.live(teams, ALERT_GROUPS);
     const settings = this.settingsFrom(checked);
     const changed: string[] = [];
     const run = this.run(changed);
@@ -1258,7 +1257,6 @@ export class Accounts {
       if (!cust.teams.length) throw new InvalidRequestError("This customer has no team");
       targets = [cust.teams[0]!, ...(cust.management ? [cust.management] : [])];
     }
-    await this.live(customer, targets);
     const todo: Team[] = [];
     for (const t of targets) {
       const name = connector.name || `${t.name} phone system`;
@@ -1307,7 +1305,7 @@ export class Accounts {
     const run = this.run(out);
     try {
       const wanted = this.teamsOf(cust, options?.team);
-      await this.live(customer, wanted);
+      await this.live(wanted);
       for (const t of wanted) {
         run.step = `activate:${t.name}`;
         const missing: string[] = [];
@@ -1770,7 +1768,6 @@ export class Accounts {
     await this.requireAdmin();
     const cust = await this.resolve(customer);
     const t = this.teamOf(cust, options.team);
-    await this.live(customer, [t]);
     this.needConnector(t);
     await this.checkExisting(cust, person.email, "base_user");
     const result = newMember("", person.email, "base_user", [t.locationId], [ln]);
@@ -1823,7 +1820,8 @@ export class Accounts {
     await this.requireAdmin();
     const cust = await this.resolve(customer);
     const ts = dedupeTeams(teams.map((x) => this.teamOf(cust, x)));
-    await this.live(customer, [...ts, ...(options.companyReports && cust.management ? [cust.management] : [])], GROUP_FIELDS);
+    await this.live(ts, GROUP_FIELDS);
+    if (options.companyReports && cust.management) await this.live([cust.management], ["weeklyReports"]);
     if (cust.management === null) throw new InvalidRequestError("This customer has no Management location: run createCustomer again");
     if (own) this.needConnector(cust.management);
     await this.checkExisting(cust, person.email, "base_manager");
@@ -1863,7 +1861,7 @@ export class Accounts {
     await this.requireAdmin();
     const cust = await this.resolve(customer);
     if (!cust.teams.length) throw new InvalidRequestError("This customer has no team");
-    await this.live(customer, cust.teams);
+    await this.live(cust.teams, [...ALERT_GROUPS, "insightsHubAccess"]);
     await this.checkExisting(cust, person.email, "integration");
     const result = newMember("", person.email, "integration", cust.teams.map((t) => t.locationId));
     const run = this.run(result);
@@ -1933,7 +1931,6 @@ export class Accounts {
     return this.exclusive(async () => {
     await this.requireAdmin();
     const cust = await this.resolve(customer);
-    await this.live(customer, [...cust.teams, ...(cust.management ? [cust.management] : [])]);
     if (cust.management === null) throw new InvalidRequestError("This customer has no Management location: run createCustomer again");
     const [p, people] = await this.person(cust, userId);
     if (p.license !== "base_user" && p.license !== "base_manager" && p.license !== "other") {
@@ -1957,6 +1954,7 @@ export class Accounts {
 
   private async toManager(cust: Customer, p: Person, people: Map<string, Person>, ts: Team[], lineArg: string | null, run: Run<unknown>, result: Member): Promise<void> {
     const mgmt = cust.management!;
+    await this.live(ts, GROUP_FIELDS); // ids from a live listing, before any write
     // The person's own line: on Management already, or a number on a team connector that no one else
     // owns there (their Base User line).
     const stray: [Team, string][] = [];
@@ -2053,7 +2051,6 @@ export class Accounts {
     const src = this.teamOf(cust, options.fromTeam);
     const dst = this.teamOf(cust, options.toTeam);
     if (src.locationId === dst.locationId) throw new InvalidRequestError("fromTeam and toTeam are the same team");
-    await this.live(customer, [src, dst]);
     const [p, people] = await this.person(cust, userId);
     const note = `Call history stays with ${src.name}: calls captured before the move remain there.`;
     const result = this.member(p);
@@ -2100,6 +2097,7 @@ export class Accounts {
   }
 
   private async moveManager(cust: Customer, p: Person, people: Map<string, Person>, src: Team, dst: Team, run: Run<unknown>, result: Member): Promise<void> {
+    await this.live([dst], GROUP_FIELDS); // ids from a live listing, before any write
     const notes = this.emptiedGroups(cust, people, p.id, [src.locationId]);
     // Join the new team first, so the person always reads back as a Base Manager.
     run.step = "locations";
@@ -2142,7 +2140,6 @@ export class Accounts {
     return this.exclusive(async () => {
     await this.requireAdmin();
     const cust = await this.resolve(customer);
-    await this.live(customer, [...cust.teams, ...(cust.management ? [cust.management] : [])]);
     const [p, people] = await this.person(cust, userId);
     const result = this.member(p);
     const mgmt = cust.management;
@@ -2217,7 +2214,6 @@ export class Accounts {
     return this.exclusive(async () => {
     await this.requireAdmin();
     const cust = await this.resolve(customer);
-    await this.live(customer, [...cust.teams, ...(cust.management ? [cust.management] : [])]);
     const [p, people] = await this.person(cust, userId, true);
     if (!p.active) {
       p.mappings = unwrapMappings(await this.c.users.getUserNumberMappings(cust.companyId, p.id));
@@ -2317,7 +2313,6 @@ export class Accounts {
     return this.exclusive(async () => {
     await this.requireAdmin();
     const cust = await this.resolve(customer);
-    await this.live(customer, cust.teams);
     const people = await this.index(cust);
     const diff: SyncResult = { teams: {}, applied: false };
     const plans: [Team, string[], TeamLinePlan][] = [];

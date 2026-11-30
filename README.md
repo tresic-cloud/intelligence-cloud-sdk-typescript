@@ -71,7 +71,7 @@ If you pass your own `fetch`, keep certificate verification on.
 
 - It signs in on the first call and keeps the access and refresh tokens in its token store.
 - It renews the access token before it expires and once after a 401. Refresh tokens are **single use**: the SDK marks the old one spent before sending it and stores the new pair before using it. Renewals are serialised, so concurrent calls share one refresh.
-- Sign-in is rate limited (5 a minute). On a 429 at sign-in the client waits `Retry-After` once, but only when it fits in `loginRateLimitWait` (60 seconds): a longer one throws `RateLimitError` at once with `retryAfter`. Set `loginRateLimitWait` to 0 inside a web request to fail at once. Sign-in is also retried after a network failure or a 5xx (see "Retries").
+- Sign-in is rate limited (5 a minute). On a 429 at sign-in the client waits `Retry-After` once, but only when it fits in `loginRateLimitWait` (60 seconds): a longer one throws `RateLimitError` at once with `retryAfter`. Set `loginRateLimitWait` to 0 inside a web request to fail at once. Sign-in is also retried after a failure that never left or a 5xx, but not after a timeout or reset once the request was sent (see "Retries").
 - A refresh token is sent again **only** after a 429 or a failure where the request provably never left this machine. After a 5xx, a failure after the request left, or an unreadable answer the client signs in instead: sending a used refresh token ends every session of the login. See "Retries" for which failures count as "never left".
 - An integration user with MFA on gets `MfaRequiredError`: "Integration users need MFA off for their company. API keys arrive in December 2026."
 - A sign-in with an expired password throws `PasswordExpiredError`: a person must set a new password for the integration user in the app; then update your secret store.
@@ -412,7 +412,7 @@ One policy, the same in every SDK:
 | Situation | What the client does |
 |---|---|
 | Network failure (no connection, timeout) or 5xx on a read, update, delete, or user create (which carries an idempotency key, reused on every try) | Retries up to `maxRetries` (3) times with exponential backoff and jitter: about 0.5, 1 and 2 seconds plus up to half again |
-| The same on sign-in | Retried the same way |
+| Sign-in | Retried after a failure that provably never left, after a 5xx, and after a 429 whose `Retry-After` is within the wait limit (it waits once). A timeout, a reset or any failure **after** the request was sent is **not** retried: the error is thrown |
 | Token renewal | The refresh token is sent again **only** after a 429 (the server did not use it) or after a failure where the request provably never left this machine (see below). Any other outcome (a 5xx, a failure after the request left, an unreadable answer) may have used it: it is never resent, and the client signs in instead |
 | Network failure or 5xx on any other create | Not retried: the error is thrown, so nothing is created twice |
 | 429 with `Retry-After` within the limit (60 s; for sign-in, `loginRateLimitWait`, default 60 s) | Waits `Retry-After` (backoff when absent or not plain seconds), then retries; sign-in waits once |
@@ -425,7 +425,7 @@ One policy, the same in every SDK:
 
 **Retry-After** counts only as plain decimal seconds, `[0-9]{1,9}` with an optional fraction (`5`, `1.5`); a date, a sign, an exponent, a space or a number of ten digits is treated as absent. `RateLimitError.retryAfter` is a number of seconds.
 
-**Checks first.** Every helper of both layers checks its arguments, types included, before it signs in or sends anything, and before it joins the write queue, so a bad argument is refused at once rather than after earlier helpers finish. Bad input throws `InvalidRequestError` with no request made, so it costs no sign-in. An id that goes into a URL (a company, user, call, alert or location id) must be a non-empty string of at most 128 characters that is not `.` or `..` and has no `/`, `\`, `?`, `#`, `%`, whitespace or control character; free text and numbers must be real strings of at most 200 characters. Lists passed as `teams`, `userIds` or `phrases` may be any iterable and are read once.
+**Checks first.** Every helper of both layers checks its arguments, types included, before it signs in or sends anything, and before it joins the write queue (the generated methods check the JSON type of every top-level body field against the spec the same way), so a bad argument is refused at once rather than after earlier helpers finish. Bad input throws `InvalidRequestError` with no request made, so it costs no sign-in. An id that goes into a URL (a company, user, call, alert or location id) must be a non-empty string of at most 128 characters (counted as code points) that is not `.` or `..` and has no `/`, `\`, `?`, `#`, `%`, whitespace (nothing is trimmed: a leading or trailing space or newline is refused) or control character (including U+0080 to U+009F and U+FEFF); free text and numbers must be real strings of at most 200 characters. Lists passed as `teams`, `userIds` or `phrases` may be any iterable and are read once.
 
 ## Filters and validation
 
@@ -570,27 +570,20 @@ export async function withCustomerLock(companyId, fn) {
 await withCustomerLock(companyId, () => admin.accounts.addBaseUser(companyId, person, { team, line: "2101" }));
 ```
 
-A process that dies while holding the file leaves it behind: delete a lock file older than your longest helper run. Across several machines, use your database. With PostgreSQL (`pg`), an advisory lock held for the length of a transaction:
+A process that dies while holding the file leaves it behind: delete a lock file older than your longest helper run. Across several machines, use your own database with a lock table keyed by company id: insert the row if it is missing, then lock that row inside a transaction that wraps the helper call. The statements are ordinary SQL (`INSERT ... ON CONFLICT DO NOTHING` or your database's insert-if-missing, then `SELECT ... FOR UPDATE`); `db.transaction` stands for your client's transaction wrapper:
 
 ```js
-export async function withCustomerLock(pool, companyId, fn) {
-  const client = await pool.connect();
-  try {
-    await client.query("BEGIN");
-    await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", ["ic-customer:" + companyId]);
-    const result = await fn();                              // released when the transaction ends
-    await client.query("COMMIT");
-    return result;
-  } catch (err) {
-    await client.query("ROLLBACK");
-    throw err;
-  } finally {
-    client.release();
-  }
+// create table customer_locks (company_id text primary key)
+export async function withCustomerLock(db, companyId, fn) {
+  return db.transaction(async (tx) => {
+    await tx.run("INSERT INTO customer_locks (company_id) VALUES (?) ON CONFLICT (company_id) DO NOTHING", [companyId]); // insert if missing
+    await tx.run("SELECT company_id FROM customer_locks WHERE company_id = ? FOR UPDATE", [companyId]); // waits for any other holder
+    return fn(); // the row stays locked until the transaction ends
+  });
 }
 ```
 
-For a new customer, lock on a key you already have (your own account id) until `createCustomer` returns and you have stored `companyId`.
+Keep the helper call short enough for your transaction timeout. For a new customer, lock on a key you already have (your own account id) until `createCustomer` returns and you have stored `companyId`.
 
 ## How many requests
 
@@ -607,7 +600,7 @@ Measured against `@intelligence-cloud/sdk/testing` with a fresh client (one `GET
 | `calls` (one page) | 2 | 2 |
 | `brief` | 3 | 3 |
 
-The counts assume two Base Users per team and one manager, a connector that settles at its first check, and the customer passed as an object to `addTeam`. A helper that is given a Customer object first reads the company's location list (one request) and compares it with the object, and lists the groups and rules of each team it uses them on live (three requests a team: groups, rules, connectors), so a stale object cannot send a write to the wrong group or rule; if a team was added or stopped elsewhere the object is refreshed in place (`refreshedAt` says when it was last checked). A company id is read live anyway, so it costs nothing extra. **Each further 10 seconds a new connector takes to settle adds one request per connector** (one status check). At 5 a second a 10-team `addBaseManager` takes about 30 seconds; the client's retries absorb short 429 bursts.
+The counts assume two Base Users per team and one manager, a connector that settles at its first check, and the customer passed as an object to `addTeam`. A helper that is given a Customer object first reads the company's location list (one request) and compares it with the object, and lists the groups and rules of each team it uses them on live (three requests a team: groups, rules, connectors), so a stale object cannot send a write to the wrong group or rule (a helper that needs a group the team no longer has stops with `InvalidRequestError` before its first write); if a team was added or stopped elsewhere the object is refreshed in place (`refreshedAt` says when it was last checked). A company id is read live anyway, so it costs nothing extra. **Each further 10 seconds a new connector takes to settle adds one request per connector** (one status check). At 5 a second a 10-team `addBaseManager` takes about 30 seconds; the client's retries absorb short 429 bursts.
 
 ## Examples
 

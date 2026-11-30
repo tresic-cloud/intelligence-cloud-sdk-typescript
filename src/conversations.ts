@@ -231,7 +231,7 @@ export interface Reference {
 
 export type TeamSelector = string | { locationId: string };
 
-const idArg = (value: unknown, name: string): string => pathArg(typeof value === "string" ? value.trim() : value, name);
+const idArg = (value: unknown, name: string): string => pathArg(value, name);
 
 function checkTeam(team: unknown): void {
   if (team === undefined || team === null) return;
@@ -640,7 +640,7 @@ export class Conversations {
     if (brand(callOrAlert, CALL_BRAND)) [kind, id] = ["call", (callOrAlert as CallBrief).id];
     else if (brand(callOrAlert, ALERT_BRAND)) [kind, id] = ["alert", (callOrAlert as AlertBrief).id];
     else if (isFirstAlertEvent(callOrAlert)) [kind, id] = ["alert", (callOrAlert as FirstAlertEvent).alertId];
-    else if (typeof callOrAlert === "string" && callOrAlert.trim()) [kind, id] = ["call", callOrAlert.trim()];
+    else if (typeof callOrAlert === "string" && callOrAlert !== "") [kind, id] = ["call", callOrAlert];
     else throw new InvalidRequestError("reference: a CallBrief, an AlertBrief, a FirstAlertEvent or a call id");
     if (typeof id !== "string" || !ID_RE.test(id)) throw new InvalidRequestError("reference: an id of letters, digits, '-' and '_' (at most 128)");
     return { kind, id, link: this.link(kind, id) };
