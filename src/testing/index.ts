@@ -855,7 +855,6 @@ export class FakeAPI {
     // connectors
     this._on("GET", "/locations/{}/connectors", (_r, _b, lid) => [200, page([...api._connectors.values()].filter((c) => c.location_id === lid).map(({ config: _c, ...c }) => c))]);
     this._on("POST", "/locations/{}/connectors", (_r, body, lid) => {
-      if (!CONNECTOR_TYPES.some((t) => t.key === body.type)) return [422, { error: { code: "VALIDATION_ERROR", message: "unknown connector type" } }];
       const cid = newId();
       api._secretsSent.push({ ...body.config });
       const pub = Object.fromEntries(Object.entries(body.config).filter(([k]) => !SECRET_WORDS.some((w) => k.toLowerCase().includes(w))));

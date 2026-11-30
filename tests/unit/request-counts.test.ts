@@ -5,20 +5,21 @@ import { ConnectorSpec, type CustomerSpec } from "../../src/index.js";
 import { FakeAPI } from "../../src/testing/index.js";
 
 // helper -> [1-team customer, 10-team customer]; each measured with a fresh client, so GET /me is included.
-// A Customer object is checked against one live read of the company's location list, and the teams a helper
-// touches are read live (groups, rules, connectors: 3 requests a team): these counts are above the 0.3.0
-// first release's. Helpers that make no such read (create_customer, calls, brief) are unchanged.
+// Same table as the Python SDK's request-count test. A Customer object costs one live read of the company's
+// location list; a team a helper touches has its groups and rules listed live unless this call just read it.
 const EXPECTED: Record<string, [number | null, number]> = {
-  create_customer: [35, 35],
-  "add_team (2nd team)": [null, 25],
-  "add_team (10th team)": [null, 25],
-  "create_customer, re-run": [19, 19],
+  create_customer: [34, 34],
+  "add_team (2nd team)": [null, 23],
+  "add_team (10th team)": [null, 23],
+  "create_customer, re-run": [18, 18],
   add_base_user: [36, 90],
-  "add_base_manager (every team)": [33, 168],
-  activate_alerts: [18, 117],
-  "activate_alerts (company id)": [24, 150],
-  sync_lines: [11, 65],
-  license_report: [9, 36],
+  "add_base_manager (every team)": [32, 158],
+  "activate_alerts (Customer)": [17, 107],
+  "activate_alerts (company id)": [21, 120],
+  "sync_lines (Customer)": [11, 65],
+  "sync_lines (company id)": [19, 100],
+  "license_report (Customer)": [8, 35],
+  "license_report (company id)": [16, 70],
   "calls (one page)": [2, 2],
   brief: [3, 3],
 };
@@ -30,6 +31,9 @@ const spec = (): CustomerSpec => ({
   connector: ConnectorSpec.netsapiens("https://pbx.example.com/ns-api/v2", "riverbend1.example.com", "example-key"),
   mfaOff: true,
 });
+
+type Acc = ReturnType<FakeAPI["client"]>["accounts"];
+type Seeded = Awaited<ReturnType<FakeAPI["seedCustomer"]>>;
 
 async function measure(teams: number): Promise<Record<string, number | null>> {
   const out: Record<string, number | null> = {};
@@ -63,7 +67,7 @@ async function measure(teams: number): Promise<Record<string, number | null>> {
   out["add_base_manager (every team)"] = api.requests.length - start;
   start = api.requests.length;
   await api.client({ role: "admin" }).accounts.activateAlerts(seeded.customer);
-  out.activate_alerts = api.requests.length - start;
+  out["activate_alerts (Customer)"] = api.requests.length - start;
 
   const ids = api.seedCalls(3);
   start = api.requests.length;
@@ -72,11 +76,13 @@ async function measure(teams: number): Promise<Record<string, number | null>> {
   start = api.requests.length;
   await api.client({ role: "user" }).conversations.brief(ids[0]!);
   out.brief = api.requests.length - start;
-  // each on a fresh customer, so the first run's writes are counted (activate_alerts by company id: the layout is read, then each team's groups and rules)
+  // company-id rows on a fresh customer, so the first run's writes are counted
   for (const [name, run] of [
-    ["activate_alerts (company id)", (a: ReturnType<FakeAPI["client"]>["accounts"], s: Awaited<ReturnType<FakeAPI["seedCustomer"]>>) => a.activateAlerts(s.companyId)],
-    ["sync_lines", (a: ReturnType<FakeAPI["client"]>["accounts"], s: Awaited<ReturnType<FakeAPI["seedCustomer"]>>) => a.syncLines(s.customer)],
-    ["license_report", (a: ReturnType<FakeAPI["client"]>["accounts"], s: Awaited<ReturnType<FakeAPI["seedCustomer"]>>) => a.licenseReport(s.customer)],
+    ["activate_alerts (company id)", (a: Acc, s: Seeded) => a.activateAlerts(s.companyId)],
+    ["sync_lines (Customer)", (a: Acc, s: Seeded) => a.syncLines(s.customer)],
+    ["sync_lines (company id)", (a: Acc, s: Seeded) => a.syncLines(s.companyId)],
+    ["license_report (Customer)", (a: Acc, s: Seeded) => a.licenseReport(s.customer)],
+    ["license_report (company id)", (a: Acc, s: Seeded) => a.licenseReport(s.companyId)],
   ] as const) {
     const fresh = new FakeAPI();
     const s = await fresh.seedCustomer({ teams });

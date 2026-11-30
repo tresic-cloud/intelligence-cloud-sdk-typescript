@@ -244,6 +244,14 @@ describe("connectors", () => {
     expect(cs.config.client_secret).toBe("S3CRET");
   });
 
+  it("a type no list names reaches the request, with no type-list read first", async () => {
+    api = new FakeAPI({ strict: false });
+    const c = api.client();
+    await c.accounts.createCustomer(spec({ connector: new ConnectorSpec("brandnewpbx", { host: "pbx.example.com", domain: "d.example", api_key: "K" }) }));
+    expect(api.requests.some((r) => r.path.includes("connector-types"))).toBe(false);
+    expect(new Set([...api._connectors.values()].map((x) => x.type))).toEqual(new Set(["brandnewpbx"]));
+  });
+
   it("another connector type from type and config", async () => {
     const other = new ConnectorSpec("examplepbx", { host: "pbx.example.com", domain: "rb.example", api_token: "T0KEN-SECRET" });
     api = new FakeAPI({ strict: false }); // the spec lists one connector type; strict mode would refuse this one
@@ -258,12 +266,13 @@ describe("connectors", () => {
     expect(api.writesSince(start)).toEqual([]);
   });
 
-  it("an unknown connector type is refused before any write", async () => {
+  it("a type the platform does not know is its to refuse (strict fake: 422), with no key in the message", async () => {
     const bad = new ConnectorSpec("nosuchpbx", { api_key: "K-SECRET" });
     const e = await client.accounts.createCustomer(spec({ connector: bad })).catch((x) => x);
-    expect(e).toBeInstanceOf(InvalidRequestError);
-    expect(String(e.message)).not.toContain("K-SECRET");
-    expect(api.writesSince()).toEqual([]);
+    expect(e).toBeInstanceOf(Error);
+    expect(String(e.message) + String(e.cause?.message)).not.toContain("K-SECRET");
+    expect(api.requests.some((r) => r.path.includes("connector-types"))).toBe(false);
+    expect(api._connectors.size).toBe(0);
   });
 
   async function createWithConnectorStop(c: ReturnType<FakeAPI["client"]>, s: ReturnType<typeof spec>) {

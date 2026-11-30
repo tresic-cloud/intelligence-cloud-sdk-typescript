@@ -374,7 +374,8 @@ function asEvent(item: unknown): Known {
     try {
       return { kind: "first_alert", event: parseFirstAlertEvent(body) };
     } catch (e) {
-      if (e instanceof WebhookPayloadError) return { kind: "unknown", type: ev.type, raw: ev.raw };
+      // a body that carries an alert_id with a bad id is refused, not taken for an unknown event
+      if (e instanceof WebhookPayloadError && !Object.prototype.hasOwnProperty.call(body, "alert_id")) return { kind: "unknown", type: ev.type, raw: ev.raw };
       throw e;
     }
   }

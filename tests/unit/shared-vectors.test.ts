@@ -2,10 +2,12 @@
 // copied unchanged). Every entry is asserted; an expected value is never edited to make this pass.
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { WebhookPayloadError, isUnknownEvent, parseAfterCallEvent } from "../../src/index.js";
+import { InvalidRequestError, WebhookPayloadError, isUnknownEvent, parseAfterCallEvent } from "../../src/index.js";
 import { parseRetryAfter } from "../../src/core.js";
 import { canonicalJson, deliveryKey, parseIJson } from "../../src/webhooks.js";
 import { FakeAPI } from "../../src/testing/index.js";
+import { pathArg } from "../../src/util.js";
+import { jsonResponse, makeClient } from "./mock-fetch.js";
 
 const fixtures = new URL("./fixtures/", import.meta.url);
 const load = (name: string): any[] => JSON.parse(readFileSync(new URL(name, fixtures), "utf8"));
@@ -70,10 +72,26 @@ describe("fake_strictness_vectors.json", () => {
   });
 });
 
+describe("path_argument_vectors.json", () => {
+  const vectors = load("path_argument_vectors.json");
+  it.each(vectors.map((v) => [JSON.stringify(v.value), v]))("%s", async (_n, v) => {
+    if (v.accepted) {
+      expect(pathArg(v.value)).toBe(v.value);
+    } else {
+      expect(() => pathArg(v.value)).toThrow(InvalidRequestError);
+      let sent = 0;
+      const { client } = makeClient(() => { sent++; return jsonResponse(200, {}); });
+      await expect(client.calls.getCall(v.value)).rejects.toBeInstanceOf(InvalidRequestError);
+      await expect(client.conversations.brief(v.value)).rejects.toBeInstanceOf(InvalidRequestError);
+      expect(sent).toBe(0);
+    }
+  });
+});
+
 describe("the copies", () => {
-  it("the five vector files are all here", () => {
+  it("the six vector files are all here", () => {
     expect(readdirSync(fixtures).filter((f) => f.endsWith(".json")).sort()).toEqual([
-      "after_call_parse_vectors.json", "canonical_vectors.json", "delivery_key_vectors.json", "fake_strictness_vectors.json", "retry_after_vectors.json",
+      "after_call_parse_vectors.json", "canonical_vectors.json", "delivery_key_vectors.json", "fake_strictness_vectors.json", "path_argument_vectors.json", "retry_after_vectors.json",
     ]);
   });
   it("match the shared folder when it is on this machine", () => {

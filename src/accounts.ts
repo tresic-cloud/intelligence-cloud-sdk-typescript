@@ -559,7 +559,8 @@ function raiseConnectorFailure(failures: unknown[], result: unknown): void {
 export class Accounts {
   private me: Rec | null = null;
   private verticals: Row[] | null = null;
-  private connectorTypes: string[] | null = null;
+  /** Teams whose groups and rules were read in the current helper call: a live listing is not repeated for them. */
+  private readonly readNow = new WeakSet<Team>();
   private readonly rawConnectors: ReturnType<typeof makeConnectors>;
 
   private tail: Promise<unknown> = Promise.resolve();
@@ -610,6 +611,7 @@ export class Accounts {
   private async resolve(customer: CustomerArg): Promise<Customer> {
     if (typeof customer === "string" && customer !== "") return this.getCustomer(customer);
     if (!customer || typeof customer !== "object") throw new InvalidRequestError("customer: a Customer or a company id");
+    for (const t of this.locationsOf(customer)) this.readNow.delete(t); // a new call: nothing counts as read yet
     let locs: Row[];
     try {
       locs = await all<Row>(this.c.locations.iterCompanyLocations(customer.companyId));
@@ -628,7 +630,9 @@ export class Accounts {
       const byId = new Map(this.locationsOf(customer).map((t) => [t.locationId, t] as const));
       const keep = (t: Team): Team => {
         const old = byId.get(t.locationId);
-        return old ? Object.assign(old, t) : t;
+        const kept = old ? Object.assign(old, t) : t;
+        this.readNow.add(kept);
+        return kept;
       };
       customer.management = fresh.management ? keep(fresh.management) : null;
       customer.teams.splice(0, customer.teams.length, ...fresh.teams.map(keep));
@@ -647,9 +651,12 @@ export class Accounts {
    */
   private async live(teams: Team[], need: GroupField[] = []): Promise<void> {
     for (const t of teams) {
-      const fresh = await this.readTeam(t.locationId, t.name, t.kind);
-      Object.assign(t.groups, fresh.groups);
-      Object.assign(t.rules, fresh.rules);
+      if (!this.readNow.has(t)) {
+        const [groups, rules] = await this.readGroupsRules(t.locationId);
+        Object.assign(t.groups, groups);
+        Object.assign(t.rules, rules);
+        this.readNow.add(t);
+      }
       const wanted = t.kind === "team" ? need : need.filter((f) => f === "weeklyReports");
       const missing = wanted.filter((f) => t.groups[f] === null).map((f) => TEAM_GROUPS[f]);
       if (missing.length) {
@@ -684,17 +691,9 @@ export class Accounts {
     throw new InvalidRequestError(`Unknown vertical "${vertical}": use an id or key from listVerticals()`);
   }
 
+  /** The local checks only: the type's value is the platform's to judge (any type is passed through, no list read first). */
   private async checkConnector(cs: ConnectorSpec | null | undefined, required = false): Promise<void> {
     checkConnectorLocal(cs, required);
-    if (cs === null || cs === undefined) return;
-    if (this.connectorTypes === null) {
-      this.connectorTypes = rowsOf(await this.c.connectors.listConnectorTypes())
-        .map((r) => r?.key)
-        .filter((k): k is string => typeof k === "string" && !!k);
-    }
-    if (!this.connectorTypes.includes(cs.type)) {
-      throw new InvalidRequestError(`Unknown connector type "${cs.type}": one of ${JSON.stringify(this.connectorTypes)}`);
-    }
   }
 
   // ------------------------------------------------------------------ reading the layout
@@ -737,16 +736,25 @@ export class Accounts {
   }
 
   private async readTeam(locationId: string, name: string, kind: "team" | "management"): Promise<Team> {
-    const c = this.c;
     const team = newTeam(locationId, name, kind);
+    const [groups, rules] = await this.readGroupsRules(locationId);
+    Object.assign(team.groups, groups);
+    Object.assign(team.rules, rules);
+    await this.readConnector(team);
+    this.readNow.add(team);
+    return team;
+  }
+
+  private async readGroupsRules(locationId: string): Promise<[Team["groups"], Team["rules"]]> {
+    const c = this.c;
+    const probe = newTeam(locationId, "", "team");
     const byName = new Map<string, string>();
     for (const g of await all<Row>(c.groups.iterUserGroups(locationId))) byName.set(g.group_name, g.id);
-    for (const f of GROUP_FIELDS) team.groups[f] = byName.get(TEAM_GROUPS[f]) ?? null;
+    for (const f of GROUP_FIELDS) probe.groups[f] = byName.get(TEAM_GROUPS[f]) ?? null;
     const rules = new Map<string, string>();
     for (const r of await all<Row>(c.firstAlert.iterAlertRules(locationId))) rules.set(r.name, r.id);
-    for (const key of RULE_FIELDS) team.rules[key] = rules.get(RULES[key].name) ?? null;
-    await this.readConnector(team);
-    return team;
+    for (const key of RULE_FIELDS) probe.rules[key] = rules.get(RULES[key].name) ?? null;
+    return [probe.groups, probe.rules];
   }
 
   private async readConnector(team: Team): Promise<void> {
@@ -1515,8 +1523,11 @@ export class Accounts {
     if (license !== null && !LICENSES.includes(license)) throw new InvalidRequestError(`license: one of ${JSON.stringify(LICENSES)}`);
     if (isCustomerObject(customer) && options?.team !== undefined && options.team !== null) this.teamOf(customer, options.team);
     await this.requireAdmin();
-    const cust = await this.resolve(customer);
-    const lid = options?.team !== undefined && options.team !== null ? this.teamOf(cust, options.team).locationId : null;
+    return this.membersOf(await this.resolve(customer), license, options?.team);
+  }
+
+  private async membersOf(cust: Customer, license: License | null, team?: TeamArg | null): Promise<Member[]> {
+    const lid = team !== undefined && team !== null ? this.teamOf(cust, team).locationId : null;
     const out: Member[] = [];
     for (const p of (await this.index(cust)).values()) {
       if (license !== null && p.license !== license) continue;
@@ -1531,7 +1542,7 @@ export class Accounts {
     checkCustomerRef(customer);
     await this.requireAdmin();
     const cust = await this.resolve(customer);
-    const members = await this.listMembers(cust);
+    const members = await this.membersOf(cust, null); // the customer is read once
     const by = { baseUser: [] as Member[], baseManager: [] as Member[], integration: [] as Member[], other: [] as Member[] };
     for (const m of members) {
       if (m.license === "base_user") by.baseUser.push(m);

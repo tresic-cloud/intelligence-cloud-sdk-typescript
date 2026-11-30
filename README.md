@@ -591,16 +591,18 @@ Measured against `@intelligence-cloud/sdk/testing` with a fresh client (one `GET
 
 | Helper | 1-team customer | 10-team customer |
 |---|---|---|
-| `createCustomer` (first run, one team) | 35 | 35 |
-| `addTeam` (the 2nd team; the 10th team) | n/a | 25; 25 (260 for all ten teams) |
-| `createCustomer`, re-run | 19 | 19 |
+| `createCustomer` (first run, one team) | 34 | 34 |
+| `addTeam` (the 2nd team; the 10th team) | n/a | 23; 23 (241 for all ten teams) |
+| `createCustomer`, re-run | 18 | 18 |
 | `addBaseUser` (customer passed as a company id) | 36 | 90 |
-| `addBaseManager` (on every team) | 33 | 168 |
-| `activateAlerts` | 18 | 117 |
+| `addBaseManager` (on every team, Customer object) | 32 | 158 |
+| `activateAlerts` (Customer object; company id) | 17; 21 | 107; 120 |
+| `syncLines` (Customer object; company id) | 11; 19 | 65; 100 |
+| `licenseReport` (Customer object; company id) | 8; 16 | 35; 70 |
 | `calls` (one page) | 2 | 2 |
 | `brief` | 3 | 3 |
 
-The counts assume two Base Users per team and one manager, a connector that settles at its first check, and the customer passed as an object to `addTeam`. A helper that is given a Customer object first reads the company's location list (one request) and compares it with the object, and lists the groups and rules of each team it uses them on live (three requests a team: groups, rules, connectors), so a stale object cannot send a write to the wrong group or rule (a helper that needs a group the team no longer has stops with `InvalidRequestError` before its first write); if a team was added or stopped elsewhere the object is refreshed in place (`refreshedAt` says when it was last checked). A company id is read live anyway, so it costs nothing extra. **Each further 10 seconds a new connector takes to settle adds one request per connector** (one status check). At 5 a second a 10-team `addBaseManager` takes about 30 seconds; the client's retries absorb short 429 bursts.
+A helper given a company id reads the whole layout first (for a 1-team customer 9 requests: the company, its locations, and each location's groups, rules and connectors, plus the domains); given a `Customer` object it reads only the location list it checks the object against (1 request), plus the groups and rules of each team whose ids it uses (2 per team), so a stale object cannot send a write to the wrong group or rule (a helper that needs a group the team no longer has stops with `InvalidRequestError` before its first write), and passing the object saves 8 requests on a 1-team customer and 35 on a 10-team one for `syncLines` and `licenseReport`. If a team was added or stopped elsewhere the object is refreshed in place (`refreshedAt` says when it was last checked). The counts assume two Base Users per team and one manager, a connector that settles at its first check, and the customer passed as an object to `addTeam`. **Each further 10 seconds a new connector takes to settle adds one request per connector** (one status check). At 5 a second a 10-team `addBaseManager` takes about 30 seconds; the client's retries absorb short 429 bursts.
 
 ## Examples
 
