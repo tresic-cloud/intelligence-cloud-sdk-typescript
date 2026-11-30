@@ -77,7 +77,9 @@ describe("path arguments", () => {
   it("a generated method refuses them before any request", async () => {
     const { client, count } = down();
     for (const v of bad) {
-      expect(() => client.users.deactivateCompanyUser("cid", v), v).not.toThrow(); // async: it rejects
+      const pending = client.users.deactivateCompanyUser("cid", v); // async: it rejects, it does not throw
+      pending.catch(() => undefined);
+      expect(pending, v).toBeInstanceOf(Promise);
       await expect(client.users.deactivateCompanyUser("cid", v), JSON.stringify(v)).rejects.toBeInstanceOf(InvalidRequestError);
       await expect(client.calls.getCall(v)).rejects.toBeInstanceOf(InvalidRequestError);
     }
