@@ -358,44 +358,62 @@ async function conversationLayerOnRealData(fl: Client): Promise<void> {
   const ago = (days: number) => new Date(now - days * 86_400_000);
   const me = await conv.me();
   const teams = await conv.teams();
+  const steps: Record<string, string | number> = {}; // step name -> a count or a fixed word: printed at the end, never any content
   check(me.userId && me.lines === null && teams.every((t) => t.locationId && t.name), "me and teams");
 
   const briefs = await conv.calls({ since: ago(7), limit: 10 });
+  steps.teams = teams.length;
+  steps.calls = briefs.length;
   check(briefs.length <= 10, "calls: at most the limit");
   for (const b of briefs) {
     briefOk(b);
     check(b.keyPoints.length === 0 && b.tasks.length === 0, "calls: list results carry the summary fields only");
   }
-  if (!briefs.length) return; // no calls in the last 7 days for this login: nothing more to check
+  if (!briefs.length) {
+    console.log(`steps: teams: ${teams.length}, calls: 0`);
+    return;
+  } // no calls in the last 7 days for this login: nothing more to check
   const whens = briefs.filter((b) => b.when).map((b) => b.when!.getTime());
   check(whens.every((w, i) => i === 0 || whens[i - 1]! >= w), "calls: newest first");
 
   const first = await conv.brief(briefs[0]!.id);
   briefOk(first);
   check(first.id === briefs[0]!.id, "brief: same id");
+  steps.brief = "ran";
+  steps["brief key points"] = first.keyPoints.length;
+  steps["brief tasks"] = first.tasks.length;
+  steps["brief topics"] = first.topics.length;
+  steps["brief alerts"] = first.alerts.length;
   const ref = conv.reference(first);
   check(ref.kind === "call" && ref.id === first.id && ref.link === first.link, "reference: call");
   const transcript = await conv.transcript(first.id);
   check(Array.isArray(transcript) && transcript.every((seg) => Object.keys(seg).every((k) => ["time", "speaker", "name", "text"].includes(k))), "transcript: segment keys");
+  steps["transcript segments"] = transcript.length;
   const link = await conv.recordingLink(first.id);
+  steps["recording link"] = link === null ? "none" : "ran";
   check(link === null || (link.url!.startsWith("https://") && !String(link).includes(link.url!) && !inspect(link).includes(link.url!)), "recording link: https and hidden when printed");
 
   // caller history needs a full number: read one with the lower-level helper and keep it in memory only
   const raw = (await fl.intelligence.searchCalls({ dateFrom: ago(7), limit: 10 })).items;
   const number = raw.map((c) => c.caller_number ?? "").find((n) => LONG_DIGITS.test(n));
+  steps["caller history"] = "no full number found";
   if (number) {
     const history = await conv.callerHistory(number, { limit: 3 });
+    steps["caller history"] = history.length;
     check(history.length <= 3, "caller history: at most the limit");
     for (const b of history) briefOk(b);
   }
 
   const alerts = await conv.alerts({ since: ago(14), limit: 10 });
+  steps.alerts = alerts.length;
+  steps["alert by id"] = "no alerts";
   check(alerts.length <= 10, "alerts: at most the limit");
   for (const a of alerts) alertOk(a);
   if (alerts.length) {
     const one = await conv.alert(alerts[0]!.id);
     check(one !== null && one.id === alerts[0]!.id, "alert by id");
     alertOk(one!);
+    steps["alert by id"] = one!.call !== null ? "ran, with call" : "ran, no call";
     if (one!.call !== null) briefOk(one!.call);
     const aref = conv.reference(one!);
     check(aref.kind === "alert" && aref.id === one!.id && aref.link === one!.link, "reference: alert");
@@ -403,27 +421,35 @@ async function conversationLayerOnRealData(fl: Client): Promise<void> {
   check(await refuses(conv.alerts({ status: "open" })), "alerts: status is refused"); // the API has no status filter
 
   const tasks = await conv.openTasks();
+  steps["open tasks"] = tasks.length;
   check(tasks.length <= 200 && tasks.every((t) => t instanceof TaskBrief && t.id), "open tasks");
 
+  steps["team view"] = "no teams";
   if (teams.length) {
     const view = await conv.teamView(teams[0]!, { since: ago(2) });
     check(view.team === teams[0]!.locationId && Object.values(view.counts).every((v) => Number.isInteger(v)), "team view: team and counts");
     for (const b of view.briefs) briefOk(b);
     for (const a of view.alerts) alertOk(a);
+    steps["team view"] = `ran, ${view.briefs.length} briefs, ${view.alerts.length} alerts`;
   }
 
   try {
     const topics = await conv.topics({ since: ago(7) });
     check(Object.values(topics.calls).every((v) => Number.isInteger(v)), "topics: counts");
     check(topics.topics.every((t) => "name" in t && "callCount" in t), "topics: name and call count");
+    steps.topics = `ran, ${topics.topics.length} topics, ${topics.rising.length} rising`;
   } catch (err) {
     // the login has no Insights Hub access
     check(err instanceof ApiError && (err.status === 403 || err.status === 404), "topics: ok or no access");
+    steps.topics = `refused (${(err as ApiError).status})`;
   }
 
   check(await refuses(conv.calls({ since: ago(40) })), "calls: window over 31 days refused");
   check(await refuses(conv.calls({ limit: 201 })), "calls: limit 201 refused");
   check(await refuses(conv.calls({ day: new Date(now), since: new Date(now) })), "calls: day with since refused");
+  steps["refused inputs"] = 4;
+
+  console.log("steps: " + Object.entries(steps).map(([k, v]) => `${k}: ${v}`).join(", "));
 }
 
 describe.runIf(LIVE)("live: frontline (read only, shapes and counts)", () => {
