@@ -428,7 +428,10 @@ export class Conversations {
     };
   }
 
-  /** The teams (locations) this person can see. Management is listed with `kind: "management"`. */
+  /**
+   * The teams (locations) this person can see: those with `kind === "team"` first, in name order, then Management
+   * (`kind === "management"`) last. Pick "my team" by `kind === "team"`.
+   */
   async teams(): Promise<TeamRef[]> {
     await this.requireUser();
     const out: TeamRef[] = [];
@@ -436,7 +439,8 @@ export class Conversations {
       const name: string = (loc as Row).location_name ?? "";
       out.push({ locationId: (loc as Row).id ?? "", name, kind: name.endsWith(" - Management") ? "management" : "team" });
     }
-    return out;
+    const rank = (t: TeamRef): number => (t.kind === "team" ? 0 : 1);
+    return out.sort((a, b) => rank(a) - rank(b) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   }
 
   // ------------------------------------------------------------------ calls

@@ -14,7 +14,8 @@ const EXPECTED: Record<string, [number | null, number]> = {
   "create_customer, re-run": [18, 18],
   add_base_user: [36, 90],
   "add_base_manager (every team)": [32, 158],
-  "activate_alerts (Customer)": [17, 107],
+  "activate_alerts (Customer)": [15, 105],
+  "set_alerts (both phrase alerts, Customer)": [8, 62],
   "activate_alerts (company id)": [21, 120],
   "sync_lines (Customer)": [11, 65],
   "sync_lines (company id)": [19, 100],
@@ -65,10 +66,6 @@ async function measure(teams: number): Promise<Record<string, number | null>> {
   start = api.requests.length;
   await api.client({ role: "admin" }).accounts.addBaseManager(seeded.customer, { email: "lee.park@example.com", firstName: "Lee", lastName: "Park" }, { teams: [...seeded.customer.teams], line: "2002" });
   out["add_base_manager (every team)"] = api.requests.length - start;
-  start = api.requests.length;
-  await api.client({ role: "admin" }).accounts.activateAlerts(seeded.customer);
-  out["activate_alerts (Customer)"] = api.requests.length - start;
-
   const ids = api.seedCalls(3);
   start = api.requests.length;
   await api.client({ role: "user" }).conversations.calls();
@@ -78,7 +75,10 @@ async function measure(teams: number): Promise<Record<string, number | null>> {
   out.brief = api.requests.length - start;
   // company-id rows on a fresh customer, so the first run's writes are counted
   for (const [name, run] of [
+    // each on a freshly seeded customer: two Base Users per team, one manager, alert rules off
+    ["activate_alerts (Customer)", (a: Acc, s: Seeded) => a.activateAlerts(s.customer)],
     ["activate_alerts (company id)", (a: Acc, s: Seeded) => a.activateAlerts(s.companyId)],
+    ["set_alerts (both phrase alerts, Customer)", (a: Acc, s: Seeded) => a.setAlerts(s.customer, { customerThreat: { phrases: ["example phrase one"] }, upsetCustomer: { phrases: ["example phrase two"] } })],
     ["sync_lines (Customer)", (a: Acc, s: Seeded) => a.syncLines(s.customer)],
     ["sync_lines (company id)", (a: Acc, s: Seeded) => a.syncLines(s.companyId)],
     ["license_report (Customer)", (a: Acc, s: Seeded) => a.licenseReport(s.customer)],
@@ -98,5 +98,33 @@ describe("request counts", () => {
     const got = await measure(teams);
     const want = Object.fromEntries(Object.entries(EXPECTED).map(([k, v]) => [k, v[col]]));
     expect(got).toEqual(want);
+  });
+});
+
+// A ten-team customer end to end with a Customer object: create, nine addTeam, both phrase alerts, one manager
+// per team, three Base Users per team, activate. The same total as the Python SDK's test.
+const TEN_TEAM_SETUP = 2497; // about 8.3 minutes at the published 5 requests a second
+
+describe("ten-team setup", () => {
+  it("makes the pinned number of requests", async () => {
+    const api = new FakeAPI();
+    const acc = api.client({ role: "admin" }).accounts;
+    const cust = await acc.createCustomer(spec());
+    for (let i = 1; i < 10; i++) {
+      await acc.addTeam(
+        cust,
+        { name: `Riverbend - Team ${i + 1}`, street: `${100 + i} River Rd`, city: "Springfield", state: "IL", country: "US", zipcode: "62701", vertical: "service-providers" },
+        ConnectorSpec.netsapiens("https://pbx.example.com/ns-api/v2", `riverbend${i + 1}.example.com`, "example-key"),
+      );
+    }
+    await acc.setAlerts(cust, { customerThreat: { phrases: ["example phrase one"] }, upsetCustomer: { phrases: ["example phrase two"] } });
+    for (const [i, t] of cust.teams.entries()) {
+      await acc.addBaseManager(cust, { email: `manager${i}@example.com`, firstName: "Team", lastName: `Manager ${i}` }, { teams: [t], line: `20${String(i).padStart(2, "0")}`, invite: false });
+      for (let j = 0; j < 3; j++) {
+        await acc.addBaseUser(cust, { email: `user${i}${j}@example.com`, firstName: "Base", lastName: `User ${i}${j}` }, { team: t, line: `3${String(i).padStart(2, "0")}${j}`, invite: false });
+      }
+    }
+    await acc.activateAlerts(cust);
+    expect(api.requests.length).toBe(TEN_TEAM_SETUP);
   });
 });

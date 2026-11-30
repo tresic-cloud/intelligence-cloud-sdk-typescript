@@ -97,12 +97,12 @@ describe("token renewal", () => {
     await me.conversations.calls(); // waits, sends the same token again, and it works
     const kinds = api.authLog.map(([k]) => k);
     expect(kinds).not.toContain("refresh_reused");
-    expect(kinds.filter((k) => k === "refresh").length).toBe(1);
+    expect(kinds.filter((k) => k === "refresh").length).toBe(2); // both attempts are logged, the same token twice
     api.expireAccessTokens();
     api.failNext({ status: 503, path: "/auth/refresh" }); // before processing: nothing used, the client signs in
     await me.conversations.calls();
     expect(api.authLog.map(([k]) => k).slice(-1)).toEqual(["login"]);
-    expect(api.authLog.map(([k]) => k).filter((k) => k === "refresh").length).toBe(1);
+    expect(api.authLog.map(([k]) => k).filter((k) => k === "refresh").length).toBe(3); // two before, one more attempt that was refused
     expect(() => api.failNext({ status: 503, afterProcessing: "later" as never })).toThrow();
   });
 
@@ -327,7 +327,7 @@ describe("links, alerts and the fake's surface", () => {
     const proto = Object.getOwnPropertyNames(Object.getPrototypeOf(api)).filter((n) => !n.startsWith("_") && n !== "constructor");
     const own = Object.keys(api).filter((n) => !n.startsWith("_") && n !== "fetch"); // fetch is the client's wiring (internal)
     const allowed = [
-      "client", "seedCustomer", "seedCalls", "failNext", "failWrite", "networkDown", "rateLimit", "expireAccessTokens", "writes", "writesSince",
+      "client", "seedCustomer", "seedCalls", "settleConnector", "failNext", "failWrite", "networkDown", "rateLimit", "expireAccessTokens", "writes", "writesSince",
       "count", "resetLog", "authLog", "products", "numbers", "faNumbers", "ihNumbers", "groupMembers", "requests", "connectorOutcome", "toJSON",
     ];
     for (const n of [...proto, ...own]) expect(allowed, `${n} is not in the supported surface`).toContain(n);

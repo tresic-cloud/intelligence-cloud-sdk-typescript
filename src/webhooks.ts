@@ -393,6 +393,47 @@ export function upsertKey(event: EventInput): string {
   throw new WebhookPayloadError("Not an After Call or First Alert event.");
 }
 
+const RFC3339 = /^(\d{4}-\d{2}-\d{2})[Tt ](\d{2}:\d{2}:\d{2})(?:\.(\d+))?([Zz]|[+-]\d{2}:\d{2})$/;
+
+/** [epoch ms, sub-millisecond digits] of an RFC 3339 time, so microsecond differences count; null if it is not one. */
+function stampOf(value: unknown): [number, string] | null {
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : [value.getTime(), "000"];
+  if (typeof value !== "string") return null;
+  const m = RFC3339.exec(value.trim());
+  if (!m) return null;
+  const frac = (m[3] ?? "").padEnd(3, "0");
+  const t = new Date(`${m[1]}T${m[2]}.${frac.slice(0, 3)}${m[4]!.toUpperCase()}`).getTime();
+  return Number.isNaN(t) ? null : [t, frac.slice(3).padEnd(3, "0")];
+}
+
+/** The event's own `timestamp`, from an event, a parsed body, raw bytes, a Date or an RFC 3339 string; null when there is none. */
+function eventTime(value: unknown): [number, string] | null {
+  if (value === null || value === undefined) return null;
+  if (value instanceof Date) return stampOf(value);
+  if (typeof value === "string" && !value.replace(/^[\ufeff \t\r\n]+/, "").startsWith("{")) return stampOf(value);
+  let ev: Known;
+  try {
+    ev = asEvent(value);
+  } catch {
+    return null;
+  }
+  if (ev.kind === "after_call") return stampOf(ev.event.timestamp);
+  if (ev.kind === "first_alert") return stampOf(ev.event.timestamp);
+  return null;
+}
+
+/**
+ * True when `event` is older than what you stored for the same key (`stored`: the stored event, its body, or its
+ * timestamp). Compares the events' own `timestamp` fields; false when either has none, and false when they are
+ * equal (the later arrival wins).
+ */
+export function isOlder(event: EventInput | Date, stored: EventInput | Date): boolean {
+  const a = eventTime(event);
+  const b = eventTime(stored);
+  if (a === null || b === null) return false;
+  return a[0] < b[0] || (a[0] === b[0] && a[1] < b[1]);
+}
+
 /**
  * The identity of one exact delivery: event type, location, call (or alert) id, and a SHA-256 of the
  * canonical JSON body. A re-delivery of the same content has the same key; a later delivery with newer

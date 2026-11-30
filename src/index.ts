@@ -53,7 +53,7 @@ export {
 export type { ApiErrorExtra, AccountResult } from "./errors.js";
 export { MemoryTokenStore, FileTokenStore } from "./tokens.js";
 export type { Tokens, TokenStore } from "./tokens.js";
-export { parseAfterCallEvent, parseFirstAlertEvent, upsertKey, FirstAlertEvent, isUnknownEvent, MAX_EVENT_BYTES, Deduplicator, MemoryDedupStore } from "./webhooks.js";
+export { parseAfterCallEvent, parseFirstAlertEvent, upsertKey, isOlder, FirstAlertEvent, isUnknownEvent, MAX_EVENT_BYTES, Deduplicator, MemoryDedupStore } from "./webhooks.js";
 export type { AfterCallSummaryEvent, UnknownEvent, DedupStore } from "./webhooks.js";
 export { ALWAYS_REMOVED_FIELDS } from "./projection.js";
 export { Accounts, ConnectorSpec, PRODUCT_KEYS, LICENSES } from "./accounts.js";
@@ -76,6 +76,13 @@ export type {
   TeamLinePlan,
   SyncResult,
   OffboardResult,
+  AlertActivation,
+  NoManagerTeam,
+  LineSyncReport,
+  TeamLines,
+  LineDiff,
+  RemovalSummary,
+  OffboardSummary,
   CustomerArg,
   TeamArg,
 } from "./accounts.js";

@@ -26,6 +26,8 @@ export const CONNECTOR_OUTCOMES = ["active", "connected", "error", "stuck"] as c
 export type ConnectorOutcome = (typeof CONNECTOR_OUTCOMES)[number] | "connecting";
 export const NETWORK_FAILURES = ["connect", "read_timeout", "write_timeout", "undecodable", "reset"] as const;
 export type NetworkFailure = (typeof NETWORK_FAILURES)[number];
+export const SIGN_IN_OUTCOMES = ["mfa_required", "password_expired", "invalid_credentials"] as const;
+export type SignInOutcome = (typeof SIGN_IN_OUTCOMES)[number];
 
 type Rec = Record<string, any>;
 type Out = [number, unknown] | Response;
@@ -92,15 +94,27 @@ const errorResponse = (status: number, code: string, message: string) =>
 const json = (status: number, body: unknown, headers: Record<string, string> = {}) =>
   new Response(status === 204 || body === undefined ? null : JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
 
-/** One request the fake received (sign-in and token renewal are not logged). */
+/** One request the fake received, whatever answered it (sign-in and token renewal are in `authLog` instead). */
 export interface FakeRequest {
   method: string;
   /** Without the /api/v1 prefix. */
   path: string;
   query: Record<string, string>;
   body: any;
-  /** The operationId it matched in the published spec. */
+  /** The operationId it matched in the published spec, or null. */
   operation: string | null;
+  /** The HTTP status it got, or "network:connect" | "network:read_timeout" | ... */
+  answer: number | string | null;
+}
+
+/** One person `seedCustomer` created: sign in as them with `client({ role: "user", asUser })`. */
+export interface SeededPerson {
+  userId: string;
+  email: string;
+  license: "base_user" | "base_manager";
+  /** Location ids of their teams (Management not listed). */
+  teams: string[];
+  lines: string[];
 }
 
 /** What `FakeAPI.seedCustomer` built: the customer and the people's ids by email. */
@@ -109,6 +123,8 @@ export interface SeededCustomer {
   companyId: string;
   baseUsers: Record<string, string>;
   managers: Record<string, string>;
+  /** Everyone seeded, with license, teams and lines. */
+  people: SeededPerson[];
 }
 
 interface Failure {
@@ -116,6 +132,7 @@ interface Failure {
   after?: boolean;
   status?: number;
   network?: NetworkFailure;
+  signIn?: SignInOutcome;
   method?: string;
   path?: RegExp;
   retryAfter?: number;
@@ -241,12 +258,12 @@ type Handler = (req: Req, body: any, ...ids: string[]) => Out;
  * the platform's. Run once against a test company before release.
  *
  * Supported surface (everything else is internal and may change): the constructor, `client`,
- * `seedCustomer`, `seedCalls`, `connectorOutcome`, `failNext`, `failWrite`, `networkDown`, `rateLimit`,
+ * `seedCustomer`, `seedCalls`, `connectorOutcome`, `settleConnector`, `failNext`, `failWrite`, `networkDown`, `rateLimit`,
  * `expireAccessTokens`, the request log (`requests`, `writes`, `writesSince`, `count`, `resetLog`,
  * `authLog`) and the readers `products`, `numbers`, `faNumbers`, `ihNumbers`, `groupMembers`.
  */
 export class FakeAPI {
-  /** Every request so far, oldest first (sign-in and token renewal are not logged). */
+  /** Every request so far, oldest first, with what answered it (sign-in and token renewal are in `authLog`). */
   readonly requests: FakeRequest[] = [];
   /** What a new connector turns into: `active`, `connected`, `error`, or `stuck` (never settles). */
   connectorOutcome: ConnectorOutcome;
@@ -283,6 +300,7 @@ export class FakeAPI {
   private _logins = new Map<string, string>(); // email -> role
   private _tokenN = 0;
   private _requestRole: string;
+  private _requestEmail: string | null = null;
   private _failAt: [number, number] | null = null; // [writes left before the failing one, status]
   private _nextFailures: Failure[] = [];
   private _down = false;
@@ -314,17 +332,25 @@ export class FakeAPI {
 
   /**
    * A real Client wired to this fake. `role`: "admin" (an administrator login) or "user" (a person's own
-   * login); default the role given to FakeAPI. Other options go to Client, for example `maskNumbers: false`.
+   * login); default the role given to FakeAPI. `asUser` (with role "user"): the user id or email of a person
+   * `seedCustomer` created; the client signs in as them, so the calls, alerts, tasks and Insights Hub it sees
+   * follow their license and teams. Clients for the same person share that login's sessions. Other options go to Client, for example `maskNumbers: false`.
    * Waits (retries, connector checks) do not sleep unless you pass `sleep`.
    */
-  client(options: { role?: "admin" | "user" } & Omit<IntelligenceClientOptions, "email" | "password" | "fetch"> = {}): Client {
-    const { role, ...rest } = options as { role?: string } & Record<string, unknown>;
+  client(options: { role?: "admin" | "user"; asUser?: string } & Omit<IntelligenceClientOptions, "email" | "password" | "fetch"> = {}): Client {
+    const { role, asUser, ...rest } = options as { role?: string; asUser?: string } & Record<string, unknown>;
     if ("fetch" in rest) throw new InvalidRequestError("FakeAPI.client() wires the fake as fetch: do not pass fetch");
     if (role !== undefined && !(role in ROLES) && !Object.values(ROLES).includes(role)) {
       throw new InvalidRequestError('role: "admin" or "user"');
     }
     const r = role ? ROLES[role] ?? role : this._role;
-    const email = `${r === "reseller_admin" ? "admin" : "user"}.${this._logins.size + 1}@example.com`;
+    let email = `${r === "reseller_admin" ? "admin" : "user"}.${this._logins.size + 1}@example.com`;
+    if (asUser !== undefined) {
+      if (r !== "frontline_user") throw new InvalidRequestError('asUser needs role: "user"');
+      const user = [...this._users.values()].find((u) => u.id === asUser || u.email === asUser);
+      if (!user) throw new InvalidRequestError("asUser: the user id or email of a person seedCustomer created");
+      email = user.email;
+    }
     this._logins.set(email, r);
     return new Client({ sleep: async () => {}, random: () => 0.5, ...rest, email, password: "fake-password", fetch: this.fetch } as IntelligenceClientOptions);
   }
@@ -372,15 +398,23 @@ export class FakeAPI {
    * answer that cannot be read). A status answers before the platform acts (a renewal's token is
    * not used); with `afterProcessing: true` it answers after the token was rotated, as a gateway error would. A
    * renewal that fails with a network failure other than "connect" has used its refresh token.
+   * `signIn`: the next sign-in answers "mfa_required" (MfaRequiredError), "password_expired"
+   * (PasswordExpiredError) or "invalid_credentials" (AuthError, 401).
    */
-  failNext(options: { status?: number; network?: NetworkFailure; method?: string; path?: string; retryAfter?: number; afterProcessing?: boolean }): void {
-    const { status, network, method, path, retryAfter, afterProcessing } = options ?? {};
+  failNext(options: { status?: number; network?: NetworkFailure; signIn?: SignInOutcome; method?: string; path?: string; retryAfter?: number; afterProcessing?: boolean }): void {
+    const { status, network, signIn, retryAfter, afterProcessing } = options ?? {};
+    let { method, path } = options ?? {};
     if (afterProcessing !== undefined && typeof afterProcessing !== "boolean") throw new InvalidRequestError("afterProcessing: true or false");
-    if ((status === undefined) === (network === undefined)) throw new InvalidRequestError("failNext: give status or network");
+    if ([status, network, signIn].filter((x) => x !== undefined).length !== 1) throw new InvalidRequestError("failNext: give one of status, network or signIn");
     if (network !== undefined && !NETWORK_FAILURES.includes(network)) {
       throw new InvalidRequestError(`network: one of ${JSON.stringify(NETWORK_FAILURES)}`);
     }
-    this._nextFailures.push({ status, network, method, path: path ? new RegExp("^" + path + "$") : undefined, retryAfter, after: afterProcessing === true });
+    if (signIn !== undefined) {
+      if (!SIGN_IN_OUTCOMES.includes(signIn)) throw new InvalidRequestError(`signIn: one of ${JSON.stringify(SIGN_IN_OUTCOMES)}`);
+      method = "POST";
+      path = "/auth/login";
+    }
+    this._nextFailures.push({ status, network, signIn, method, path: path ? new RegExp("^" + path + "$") : undefined, retryAfter, after: afterProcessing === true });
   }
 
   /** Every request fails as if there were no network (the client throws NetworkError). */
@@ -391,6 +425,24 @@ export class FakeAPI {
   /** The next `count` requests (sign-in included) answer 429 with `Retry-After`. */
   rateLimit(count = 1, retryAfter = 1): void {
     this._limited = [count, retryAfter];
+  }
+
+  /**
+   * Settle connectors that are waiting ("connecting"): the one with this id, or every waiting one at this
+   * location. `outcome`: "active", "connected" or "error". Returns how many were settled.
+   */
+  settleConnector(connectorOrLocation: string, outcome: "active" | "connected" | "error" = "active"): number {
+    if (!["active", "connected", "error"].includes(outcome)) throw new InvalidRequestError('outcome: "active", "connected" or "error"');
+    let n = 0;
+    for (const c of this._connectors.values()) {
+      if ((c.id === connectorOrLocation || c.location_id === connectorOrLocation) && c.status === "connecting") {
+        c.status = outcome;
+        c._outcome = outcome;
+        if (outcome === "error") c.state_reason = "invalid_permissions";
+        n++;
+      }
+    }
+    return n;
   }
 
   /** Every access token stops working, as when they expire: the next call renews its token. */
@@ -466,10 +518,7 @@ export class FakeAPI {
       return owner;
     }
     const email = this._usedRefresh.get(t);
-    if (email !== undefined) {
-      this._authLog.push(["refresh_reused", email]);
-      this._endSessions(email);
-    }
+    if (email !== undefined) this._endSessions(email);
     return null;
   }
 
@@ -478,79 +527,102 @@ export class FakeAPI {
     return i < 0 ? null : this._nextFailures.splice(i, 1)[0]!;
   }
 
-  private _failureResponse(f: Failure): Response {
-    // the shapes Node's fetch (undici) gives: TypeError "fetch failed" whose cause is the underlying error
+  /** A network failure, with the shape Node's fetch (undici) gives: TypeError "fetch failed" whose cause is the underlying error. */
+  private _net(rec: FakeRequest | null, kind: NetworkFailure): Response {
+    if (rec) rec.answer = `network:${kind}`;
+    if (kind === "undecodable") return new Response(new ReadableStream({ start: (c) => c.error(new TypeError("terminated")) }), { status: 200 });
     const fail = (name: string, code: string, message: string, extra: Record<string, unknown> = {}): never => {
       const cause = Object.assign(new Error(message), { name, code, ...extra });
       throw Object.assign(new TypeError("fetch failed"), { cause });
     };
-    if (f.network === "connect") fail("Error", "ECONNREFUSED", "connect ECONNREFUSED 127.0.0.1:443", { errno: -111, syscall: "connect", address: "127.0.0.1", port: 443 });
-    if (f.network === "read_timeout") fail("HeadersTimeoutError", "UND_ERR_HEADERS_TIMEOUT", "Headers Timeout Error");
-    if (f.network === "write_timeout") fail("SocketError", "UND_ERR_SOCKET", "other side closed");
-    if (f.network === "reset") fail("Error", "ECONNRESET", "read ECONNRESET", { errno: -104, syscall: "read" });
-    if (f.network === "undecodable") {
-      return new Response(new ReadableStream({ start: (c) => c.error(new TypeError("terminated")) }), { status: 200 });
-    }
+    if (kind === "connect") fail("Error", "ECONNREFUSED", "connect ECONNREFUSED 127.0.0.1:443", { errno: -111, syscall: "connect", address: "127.0.0.1", port: 443 });
+    if (kind === "read_timeout") fail("HeadersTimeoutError", "UND_ERR_HEADERS_TIMEOUT", "Headers Timeout Error");
+    if (kind === "write_timeout") fail("SocketError", "UND_ERR_SOCKET", "other side closed");
+    return fail("Error", "ECONNRESET", "read ECONNRESET", { errno: -104, syscall: "read" });
+  }
+
+  private _failureResponse(rec: FakeRequest | null, f: Failure): Response {
+    if (f.network !== undefined) return this._net(rec, f.network);
+    if (f.signIn === "mfa_required") return json(200, { status: "mfa_required" });
+    if (f.signIn === "password_expired") return json(200, { ...this._issue(this._role, "expired@example.com"), password_expired: true });
+    if (f.signIn === "invalid_credentials") return errorResponse(401, "UNAUTHORIZED", "Invalid email or password");
     const headers: Record<string, string> = f.retryAfter !== undefined ? { "retry-after": String(f.retryAfter) } : {};
     return json(f.status!, { error: { code: "FAKE_FAILURE", message: "Failed on purpose by FakeAPI.failNext", request_id: "req-fake" } }, headers);
   }
 
   /** The fetch the client uses. @internal */
   fetch = async (input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> => {
+    const ctx: { rec: FakeRequest | null } = { rec: null };
+    const r = await this._serve(input, init, ctx);
+    if (ctx.rec && ctx.rec.answer === null) ctx.rec.answer = r.status;
+    return r;
+  };
+
+  private async _serve(input: RequestInfo | URL, init: RequestInit, ctx: { rec: FakeRequest | null }): Promise<Response> {
     const url = new URL(String(input));
     const method = init.method ?? "GET";
-    if (this._down) throw Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:443"), { code: "ECONNREFUSED", errno: -111, syscall: "connect", address: "127.0.0.1", port: 443 }) });
+    const full = url.pathname;
+    const path = full.startsWith("/api/v1") ? full.slice("/api/v1".length) : full;
+    let body: any;
+    let badJson = false;
+    try {
+      body = init.body ? JSON.parse(String(init.body)) : undefined;
+    } catch {
+      badJson = true;
+    }
+    const headers = new Headers(init.headers as HeadersInit);
+    const opId = this._operation(method, path);
+    let authAt = -1;
+    if (path === "/auth/login" || path === "/auth/refresh") {
+      let who: string | undefined | null;
+      if (path === "/auth/login") who = body?.email;
+      else who = this._refresh.get(String(body?.refresh_token))?.[1] ?? this._usedRefresh.get(String(body?.refresh_token));
+      this._authLog.push([path === "/auth/login" ? "login" : "refresh", String(who)]);
+      authAt = this._authLog.length - 1;
+    } else if (path !== "/auth/logout") {
+      const query: Record<string, string> = {};
+      url.searchParams.forEach((v, k) => (query[k] = v));
+      ctx.rec = { method, path, query, body: logBody(body), operation: opId, answer: null };
+      this.requests.push(ctx.rec);
+    }
+    const rec = ctx.rec;
+    if (this._down) return this._net(rec, "connect");
     const [count, retryAfter] = this._limited;
     if (count > 0) {
       this._limited = [count - 1, retryAfter];
       return json(429, { error: { code: "RATE_LIMITED", message: "Too many requests" } }, { "retry-after": String(retryAfter) });
     }
-    const full = url.pathname;
-    const path = full.startsWith("/api/v1") ? full.slice("/api/v1".length) : full;
     const failure = this._takeFailure(method, path);
-    if (failure && failure.network === "connect") return this._failureResponse(failure); // never left: nothing happens on the server
-    let body: any;
-    try {
-      body = init.body ? JSON.parse(String(init.body)) : undefined;
-    } catch {
-      return errorResponse(400, "VALIDATION_ERROR", "The body is not JSON");
-    }
-    const headers = new Headers(init.headers as HeadersInit);
-    const opId = this._operation(method, path);
+    if (failure && failure.network === "connect") return this._net(rec, "connect"); // never left: nothing happens on the server
+    if (badJson) return errorResponse(400, "VALIDATION_ERROR", "The body is not JSON");
     if (this._strict) {
       const refused = this._checkStrict(opId, method, path, url.searchParams, body, init.body ? topLevelNumbers(String(init.body)) : undefined);
       if (refused) return refused;
     } else if (opId === null) {
       return errorResponse(501, "NOT_IMPLEMENTED", `${method} ${path} is not served by this fake`);
     }
+    // a network failure on a renewal (other than "connect") comes after the platform used the token
+    const afterByKind = path === "/auth/refresh" && failure?.network !== undefined;
+    if (failure && !failure.after && !afterByKind) return this._failureResponse(rec, failure); // nothing happens on the server
     if (path === "/auth/login") {
-      if (failure) return this._failureResponse(failure);
-      const email = body?.email;
-      const role = this._logins.get(email) ?? this._role;
-      this._authLog.push(["login", String(email)]);
-      return json(200, this._issue(role, String(email)));
+      const email = String(body?.email);
+      return json(200, this._issue(this._logins.get(email) ?? this._role, email));
     }
     if (path === "/auth/refresh") {
-      if (failure && failure.status !== undefined && !failure.after) return this._failureResponse(failure); // before processing: nothing is used
-      const owner = this._useRefresh(body?.refresh_token);
-      let issued: Rec | null = null;
-      if (owner) {
-        this._authLog.push(["refresh", owner[1]]);
-        issued = this._issue(owner[0], owner[1]);
-      }
-      if (failure) return this._failureResponse(failure); // the token is used already
-      if (!owner) return errorResponse(401, "UNAUTHORIZED", "Invalid refresh token");
+      const token = String(body?.refresh_token);
+      const reused = this._usedRefresh.has(token);
+      const owner = this._useRefresh(token);
+      if (reused) this._authLog[authAt] = ["refresh_reused", this._usedRefresh.get(token)!]; // a used token sent again: every session of that login has ended
+      const issued = owner ? this._issue(owner[0], owner[1]) : null;
+      if (failure) return this._failureResponse(null, failure); // the token is used already
+      if (!issued) return errorResponse(401, "UNAUTHORIZED", "Invalid refresh token");
       return json(200, issued);
     }
     if (path === "/auth/logout") return json(204, undefined);
     const token = (headers.get("authorization") ?? "").replace("Bearer ", "");
     const who = this._access.get(token);
     if (!who) return errorResponse(401, "UNAUTHORIZED", "The access token is not valid");
-    this._requestRole = who[0];
-    const query: Record<string, string> = {};
-    url.searchParams.forEach((v, k) => (query[k] = v));
-    this.requests.push({ method, path, query, body: logBody(body), operation: opId });
-    if (failure) return this._failureResponse(failure);
+    [this._requestRole, this._requestEmail] = who;
     if (method !== "GET" && this._failAt) {
       const [left, status] = this._failAt;
       if (left === 0) {
@@ -570,12 +642,13 @@ export class FakeAPI {
           if (e instanceof TypeError) return errorResponse(404, "NOT_FOUND", "Not found"); // a missing record
           throw e;
         }
+        if (failure) return this._failureResponse(rec, failure); // after processing: applied, but the answer is lost
         if (out instanceof Response) return out;
         return json(out[0], out[1]);
       }
     }
     return errorResponse(501, "NOT_IMPLEMENTED", `${opId ?? path} is published but this fake does not serve it yet`);
-  };
+  }
 
   // ------------------------------------------------------------------ seed data (fictional)
 
@@ -604,17 +677,19 @@ export class FakeAPI {
         team: teamSpec(0), connector: await conn(0), mfaOff: true,
       });
       for (let i = 1; i < teams; i++) await acc.addTeam(cust, teamSpec(i), await conn(i));
-      const seeded: SeededCustomer = { customer: cust, companyId: cust.companyId, baseUsers: {}, managers: {} };
+      const seeded: SeededCustomer = { customer: cust, companyId: cust.companyId, baseUsers: {}, managers: {}, people: [] };
       if (people) {
         for (const [i, t] of cust.teams.entries()) {
           for (const j of [1, 2]) {
             const email = `base.user${i + 1}${j}@example.com`;
             const m = await acc.addBaseUser(cust, { email, firstName: "Base", lastName: `User ${i + 1}${j}` }, { team: t, line: `2${String(i + 1).padStart(2, "0")}${j}`, invite: false });
             seeded.baseUsers[email] = m.userId;
+            seeded.people.push({ userId: m.userId, email, license: "base_user", teams: [t.locationId], lines: [`2${String(i + 1).padStart(2, "0")}${j}`] });
           }
         }
         const mgr = await acc.addBaseManager(cust, { email: "dana.cho@example.com", firstName: "Dana", lastName: "Cho" }, { teams: [...cust.teams], line: "2001", invite: false });
         seeded.managers["dana.cho@example.com"] = mgr.userId;
+        seeded.people.push({ userId: mgr.userId, email: "dana.cho@example.com", license: "base_manager", teams: cust.teams.map((t) => t.locationId), lines: ["2001"] });
       }
       this._visibleLocations = [...(cust.management ? [cust.management] : []), ...cust.teams].map((t) => ({ id: t.locationId, location_name: t.name }));
       return seeded;
@@ -626,11 +701,14 @@ export class FakeAPI {
 
   /**
    * Add `n` fictional calls (today, or on `day`) for user logins to read, each with a detail record, an
-   * open task and, for every other call, an "Upset Customer" alert. Callers use 555-01xx numbers. Returns
-   * the call ids, newest first.
+   * open task and, for every other call, an "Upset Customer" alert. Callers use 555-01xx numbers; each call
+   * reaches a seeded Base User's line at that location in turn (so a person signed in with `asUser` sees
+   * their own). `recording`: each call has a recording link (an example.com https address that expires in
+   * two hours). `topics`: topic volumes and rising topics for `topics()` and the Insights Hub dashboard.
+   * Returns the call ids, newest first.
    */
-  seedCalls(n = 3, options: { locationId?: string; day?: Date | string; alerts?: boolean; tasks?: boolean } = {}): string[] {
-    const { alerts = true, tasks = true } = options;
+  seedCalls(n = 3, options: { locationId?: string; day?: Date | string; alerts?: boolean; tasks?: boolean; recording?: boolean; topics?: boolean } = {}): string[] {
+    const { alerts = true, tasks = true, recording = false, topics = false } = options;
     const names = ["Morgan Diaz", "Riley Park", "Avery Lane", "Jamie Fox", "Quinn Hale"];
     const lid = options.locationId ?? this._visibleLocations[this._visibleLocations.length - 1]?.id ?? newId();
     if (!this._visibleLocations.length) this._visibleLocations = [{ id: lid, location_name: "Riverbend - Main" }];
@@ -640,6 +718,13 @@ export class FakeAPI {
       const d = typeof options.day === "string" ? options.day.split("-").map(Number) : [options.day.getFullYear(), options.day.getMonth() + 1, options.day.getDate()];
       base = new Date(d[0]!, d[1]! - 1, d[2]!, 12, 0, 0);
     }
+    const lines = [...this._users.values()]
+      .filter((u) => u._locations.includes(lid))
+      .flatMap((u) => (this._mappings.get(u.id) ?? []).filter((m) => this._connectors.get(m.connector_id)?.location_id === lid)
+        .filter(() => { const pr = u._products.get(lid) as Set<string> | undefined; return pr !== undefined && pr.size === 1 && pr.has("after-call-copilot"); })
+        .flatMap((m) => m.monitored_numbers as string[]));
+    if (!lines.length) lines.push("2101");
+    const expires = new Date(Date.now() + 2 * 3600_000).toISOString().replace(/\.\d+Z$/, "Z");
     const ids: string[] = [];
     const newCalls: Rec[] = [];
     const newTasks: Rec[] = [];
@@ -650,12 +735,13 @@ export class FakeAPI {
       const row: Rec = {
         id: cid, call_date: when, call_type: "inbound", status: "completed", duration: 120 + i,
         caller_name: names[i % names.length], caller_number: `+1555555${String(100 + (i % 100)).padStart(4, "0")}`,
-        callee_name: "Riverbend front desk", callee_number: "2101", location_id: lid,
+        callee_name: "Riverbend front desk", callee_number: lines[i % lines.length], location_id: lid,
         summary: "The caller asked about a service appointment.", sentiment: "neutral", sentiment_score: 0, task_count: tasks ? 1 : 0,
       };
       newCalls.push(row);
       this._callDetails.set(cid, {
         ...row,
+        ...(recording ? { vcon: { recording_url: `https://media.example.com/recordings/${cid}.wav?sig=example`, recording_url_expires_at: expires, recording_mime_type: "audio/wav" } } : {}),
         analysis: { summary: { text: row.summary, key_points: ["Asked about an appointment"], action_items: ["Call back"] }, sentiment: { overall: "neutral" }, topics: [{ name: "Service" }] },
         tasks: tasks ? [{ id: newId(), title: "Call back", status: "pending", due_date: null }] : [],
       });
@@ -670,6 +756,16 @@ export class FakeAPI {
       ids.push(cid);
     }
     this._callRows.unshift(...newCalls); // newest first, as the API lists them
+    if (topics) {
+      this._insights = {
+        stats: { total_calls: this._callRows.length, answered_calls: this._callRows.length, unanswered_calls: 0 },
+        topic_call_volumes: [{ name: "Service", slug: "service", call_count: n }, { name: "Billing", slug: "billing", call_count: Math.max(1, Math.floor(n / 2)) }],
+        trending_topics: [
+          { name: "Service", slug: "service", call_count: n, previous_call_count: 1, percentage_change: 100, trend_data: [] },
+          { name: "Hours", slug: "hours", call_count: 1, previous_call_count: 2, percentage_change: -50, trend_data: [] },
+        ],
+      };
+    }
     this._taskRows.unshift(...newTasks);
     this._alertRows.unshift(...newAlerts);
     return ids;
@@ -716,6 +812,33 @@ export class FakeAPI {
 
   // ------------------------------------------------------------------ routes
 
+  /** The seeded person this request signed in as (`client({ asUser })`), or null for a generic login. */
+  private _viewer(): Rec | null {
+    if (this._requestRole !== "frontline_user" || !this._requestEmail) return null;
+    return [...this._users.values()].find((u) => u.email === this._requestEmail) ?? null;
+  }
+
+  /** Locations where the person is in an alert group (a manager of that team). */
+  private _alertLocations(viewer: Rec): Set<string> {
+    const names = ["Customer Threats", "Upset Customers", "Low Sentiment Calls"];
+    return new Set([...this._groups.values()].filter((g) => names.includes(g.group_name) && g.members.includes(viewer.id)).map((g) => g.location_id));
+  }
+
+  /** What the platform shows a person: a manager their teams' calls, a Base User their own lines' calls. */
+  private _inScope(row: Rec): boolean {
+    const viewer = this._viewer();
+    if (!viewer) return true;
+    if (this._alertLocations(viewer).has(row.location_id)) return true;
+    const lines = new Set((this._mappings.get(viewer.id) ?? []).flatMap((m) => m.monitored_numbers as string[]));
+    return (lines.has(row.callee_number) || lines.has(row.caller_number)) && viewer._locations.includes(row.location_id);
+  }
+
+  private _alertInScope(alert: Rec): boolean {
+    const viewer = this._viewer();
+    if (!viewer) return true;
+    return this._alertLocations(viewer).has(this._callDetails.get(alert.call_id)?.location_id);
+  }
+
   private _paged(req: Req, rows: Rec[], key: string, summary: Rec): Out {
     const limit = Number(req.query.get("limit") || 50);
     const start = Number(req.query.get("cursor") || 0);
@@ -748,7 +871,14 @@ export class FakeAPI {
     const get = <T>(m: Map<string, T>, k: string): T => m.get(k) ?? miss();
     const conflict = (message: string): Out => [409, { error: { code: "CONFLICT", message } }];
 
-    this._on("GET", "/me", () => [200, { data: { id: newId(), role: api._requestRole, reseller_id: api._requestRole !== "frontline_user" ? RESELLER : null, user_type: api._requestRole !== "frontline_user" ? "reseller_user" : "company_user", unexpected_field: "redacted", ...api._meExtra } }]);
+    this._on("GET", "/me", () => {
+      const viewer = api._viewer();
+      if (viewer) {
+        return [200, { data: { id: viewer.id, role: api._requestRole, email: viewer.email, first_name: viewer.first_name ?? null, last_name: viewer.last_name ?? null, company_id: viewer.company_id, location_ids: [...viewer._locations], enabled_products: [...new Set([...viewer._products.values()].flatMap((x: Set<string>) => [...x]))].sort(), user_type: "company_user" } }];
+      }
+      return meGeneric();
+    });
+    const meGeneric = (): Out => [200, { data: { id: newId(), role: api._requestRole, reseller_id: api._requestRole !== "frontline_user" ? RESELLER : null, user_type: api._requestRole !== "frontline_user" ? "reseller_user" : "company_user", unexpected_field: "redacted", ...api._meExtra } }];
     this._on("GET", "/connector-types", () => [200, { data: CONNECTOR_TYPES }]);
     this._on("GET", "/verticals", () => [200, { data: [{ id: VERTICAL, key: "service-providers", name: "Service providers" }] }]);
 
@@ -861,14 +991,15 @@ export class FakeAPI {
       const cid = newId();
       api._secretsSent.push({ ...body.config });
       const pub = Object.fromEntries(Object.entries(body.config).filter(([k]) => !SECRET_WORDS.some((w) => k.toLowerCase().includes(w))));
-      api._connectors.set(cid, { id: cid, location_id: lid, name: body.name, type: body.type, status: "connecting", _polls: 0, config: { ...pub, unexpected_field: "redacted" } });
+      api._connectors.set(cid, { id: cid, location_id: lid, name: body.name, type: body.type, status: "connecting", _polls: 0, _outcome: api.connectorOutcome, config: { ...pub, unexpected_field: "redacted" } });
       return [202, { data: api._connectors.get(cid) }];
     });
     this._on("GET", "/locations/{}/connectors/{}", (_r, _b, _l, cid) => {
       const c = get(api._connectors, cid);
       c._polls++;
-      if (c.status === "connecting" && c._polls >= 2 && api.connectorOutcome !== "stuck" && api.connectorOutcome !== "connecting") {
-        c.status = api.connectorOutcome;
+      const outcome = c._outcome ?? api.connectorOutcome; // fixed when the connector was created
+      if (c.status === "connecting" && c._polls >= 2 && outcome !== "stuck" && outcome !== "connecting") {
+        c.status = outcome;
         if (c.status === "error") {
           c.state_reason = "invalid_permissions";
           c.status_message = "The key was refused.";
@@ -892,7 +1023,7 @@ export class FakeAPI {
       return [202, { data: api._connectors.get(cid) }];
     });
     this._on("POST", "/locations/{}/connectors/{}/reactivate", (_r, _b, _l, cid) => {
-      Object.assign(get(api._connectors, cid), { status: "connecting", _polls: 0 });
+      Object.assign(get(api._connectors, cid), { status: "connecting", _polls: 0, _outcome: api.connectorOutcome }); // a new attempt
       return [202, { data: api._connectors.get(cid) }];
     });
 
@@ -1007,29 +1138,37 @@ export class FakeAPI {
     });
 
     // conversation data (user login)
-    this._on("GET", "/locations", () => [200, page(api._visibleLocations, "location")]);
+    this._on("GET", "/locations", () => {
+      const viewer = api._viewer();
+      if (viewer) return [200, page(viewer._locations.filter((l: string) => api._locations.has(l)).map((l: string) => ({ id: l, location_name: api._locations.get(l).location_name })), "location")];
+      return [200, page(api._visibleLocations, "location")];
+    });
     this._on("GET", "/calls", (req) => {
       if (api._requestRole !== "frontline_user") return api._paged(req, [], "calls", { total_calls: 0, missed_calls: 0 }); // administrator logins get empty lists, as on the API
       const lid = req.query.get("location_id");
       const q = req.query.get("search");
-      const rows = api._callRows.filter((r) => (!lid || lid.split(",").includes(r.location_id)) && (!q || ((r.caller_number ?? "") + (r.summary ?? "")).includes(q)));
+      const rows = api._callRows.filter((r) => api._inScope(r) && (!lid || lid.split(",").includes(r.location_id)) && (!q || ((r.caller_number ?? "") + (r.summary ?? "")).includes(q)));
       return api._paged(req, rows, "calls", { total_calls: rows.length, missed_calls: 0 });
     });
-    this._on("GET", "/calls/{}", (_r, _b, cid) => (api._callDetails.has(cid) ? [200, { data: api._callDetails.get(cid) }] : [404, { error: { code: "NOT_FOUND", message: "not found" } }]));
+    this._on("GET", "/calls/{}", (_r, _b, cid) => (api._callDetails.has(cid) && api._inScope(api._callDetails.get(cid)) ? [200, { data: api._callDetails.get(cid) }] : [404, { error: { code: "NOT_FOUND", message: "not found" } }]));
     this._on("GET", "/calls/{}/transcript", () => [200, { data: { transcript: [{ time: 0.0, speaker: "Speaker 1", name: "Sam", text: "Hello" }] } }]);
     this._on("GET", "/alerts", (req) => {
       if (api._requestRole !== "frontline_user") return api._paged(req, [], "alerts", { total: 0 });
       // as published: caller or callee name or number, summary text, or an exact lowercase alert id
       const q = (req.query.get("search") ?? "").toLowerCase();
       const fields = ["caller_name", "caller_number", "callee_name", "callee_number", "summary"];
-      const rows = api._alertRows.filter((a) => !q || a.id === q || fields.some((f) => String(a[f] ?? "").toLowerCase().includes(q)));
+      const rows = api._alertRows.filter((a) => api._alertInScope(a) && (!q || a.id === q || fields.some((f) => String(a[f] ?? "").toLowerCase().includes(q))));
       return api._paged(req, rows, "alerts", { total: rows.length });
     });
     this._on("GET", "/tasks", (req) => {
       if (api._requestRole !== "frontline_user") return [200, { data: [], meta: { has_more: false, next_cursor: null } }];
       const open = req.query.get("status") === "open";
-      return [200, { data: api._taskRows.filter((t) => !open || ["pending", "in_progress", "overdue"].includes(t.status)), meta: { has_more: false, next_cursor: null } }];
+      return [200, { data: api._taskRows.filter((t) => (!open || ["pending", "in_progress", "overdue"].includes(t.status)) && api._inScope(api._callDetails.get(t.call_id) ?? { location_id: t.location_id })), meta: { has_more: false, next_cursor: null } }];
     });
-    this._on("GET", "/insights/dashboard", () => [200, { data: api._insights }]);
+    this._on("GET", "/insights/dashboard", () => {
+      const viewer = api._viewer();
+      if (viewer && ![...viewer._products.values()].some((p: Set<string>) => p.has("insights-hub"))) return [403, { error: { code: "FORBIDDEN", message: "Insights Hub access is needed" } }];
+      return [200, { data: api._insights }];
+    });
   }
 }

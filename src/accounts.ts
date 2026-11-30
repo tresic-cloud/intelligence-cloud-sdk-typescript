@@ -258,6 +258,15 @@ export interface OffboardResult {
   companyDeactivated: boolean;
 }
 
+/** The names the Python SDK gives these results (same fields, camelCase). */
+export type AlertActivation = ActivateResult;
+export type NoManagerTeam = ActivateResult["noManager"][number];
+export type LineSyncReport = SyncResult;
+export type TeamLines = TeamLinePlan;
+export type LineDiff = LineChange;
+export type RemovalSummary = RemoveResult;
+export type OffboardSummary = OffboardResult;
+
 export type CustomerArg = Customer | string;
 export type TeamArg = Team | string;
 
@@ -301,8 +310,14 @@ async function all<T>(gen: AsyncIterable<T>): Promise<T[]> {
   return out;
 }
 
+const LINE_RE = /^\+?[0-9*#]{1,32}$/;
+
+/** A line (extension or number): the whole value matches `\+?[0-9*#]{1,32}`, nothing trimmed, the same in every SDK. */
 function line(value: unknown, name = "line"): string {
-  return str(value, name)!;
+  if (typeof value !== "string" || !LINE_RE.test(value)) {
+    throw new InvalidRequestError(`${name}: an extension or number of 1 to 32 digits, * or # (an optional leading +), with no spaces or other characters`);
+  }
+  return value;
 }
 
 function numbersOf(mappings: readonly Rec[] | undefined | null, connectorId?: string | null): string[] {
@@ -561,6 +576,7 @@ export class Accounts {
   private verticals: Row[] | null = null;
   /** Teams whose groups and rules were read in the current helper call: a live listing is not repeated for them. */
   private readonly readNow = new WeakSet<Team>();
+  private lastIndex: Map<string, Person> | null = null;
   private readonly rawConnectors: ReturnType<typeof makeConnectors>;
 
   private tail: Promise<unknown> = Promise.resolve();
@@ -1098,10 +1114,36 @@ export class Accounts {
     const label = `connector:${team.name}`;
     if (found !== null) {
       const unchanged = Accounts.unchanged(found, name, config);
-      if (([...RUNNING, "connecting"] as string[]).includes(found.status) && unchanged) {
+      if ((RUNNING as readonly string[]).includes(found.status) && unchanged) {
         result?.existing.push(label);
         this.setConn(team, found);
         return null;
+      }
+      if (found.status === "connecting" && unchanged) {
+        // Found still settling (an earlier run stopped at "connectors"): check it again, and restart it once
+        // if it does not settle in time.
+        result?.existing.push(label);
+        try {
+          let settled: Rec;
+          try {
+            settled = await conns.waitForStatus(team.locationId, found.id, [...RUNNING, "error"], { timeout: cs.timeout, raiseOnError: false });
+          } catch (exc) {
+            if (!(exc instanceof ConnectorTimeoutError)) throw exc;
+            settled = { status: "connecting" };
+          }
+          if (!(RUNNING as readonly string[]).includes(settled.status)) {
+            await conns.deactivateConnector(team.locationId, found.id, { timeout: cs.timeout });
+            settled = unwrap(await conns.reactivateConnector(team.locationId, found.id, { timeout: cs.timeout })) ?? {};
+          }
+          this.setConn(team, settled);
+          return null;
+        } catch (exc) {
+          if (exc instanceof ConnectorError || exc instanceof ConnectorTimeoutError) {
+            this.setConn(team, exc.connector ?? {});
+            return exc;
+          }
+          throw exc;
+        }
       }
     }
     let conn: Rec;
@@ -1374,7 +1416,14 @@ export class Accounts {
       if (p.active) p.mappings = unwrapMappings(await c.users.getUserNumberMappings(cust.companyId, p.id));
       this.classify(cust, p);
     }
+    this.lastIndex = people; // what the latest read saw (for Member.teams)
     return people;
+  }
+
+  /** All of the person's teams as the latest read saw them. */
+  private currentTeams(uid: string, fallback: string[]): string[] {
+    const p = this.lastIndex?.get(uid);
+    return p ? [...p.teams] : fallback;
   }
 
   private classify(cust: Customer, p: Person): void {
@@ -1800,6 +1849,7 @@ export class Accounts {
       await this.attachLine(cust, t, ln, await this.index(cust), [uid]);
       run.step = "invitation";
       result.invited = await this.invite(cust, uid, options.invite ?? true);
+      result.teams = this.currentTeams(uid, result.teams);
     } catch (exc) {
       this.stop(run, exc);
     }
@@ -1846,6 +1896,7 @@ export class Accounts {
       result.userId = uid;
       result.created = created;
       result.lines = await this.managerSetup(cust, uid, ts, own, !!options.companyReports, created, detail.status, run);
+      result.teams = this.currentTeams(uid, result.teams); // every team they run, not only these
       run.step = "invitation";
       result.invited = await this.invite(cust, uid, options.invite ?? true);
     } catch (exc) {

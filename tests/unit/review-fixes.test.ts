@@ -436,10 +436,24 @@ describe("connector stops", () => {
     expect(err.result.teams[0].rules.lowSentiment).toBeTruthy();
     expect(err.result.management.groups.weeklyReports).toBeTruthy();
     expect(err.result.teams[0].connectorStatus).toBe("connecting");
-    api.connectorOutcome = "active";
-    const done = await c.accounts.createCustomer(spec({ connector: slow, companyId: err.result.companyId }));
+    api.connectorOutcome = "active"; // applies to new connection attempts, not to the waiting ones
+    const normal = ConnectorSpec.netsapiens(CONN.config.api_url as string, CONN.config.domain as string, "test-key-123", { timeout: 60 });
+    const done = await c.accounts.createCustomer(spec({ connector: normal, companyId: err.result.companyId }));
     expect(done.teams[0]!.connectorStatus).toBe("active");
     expect(done.management!.connectorStatus).toBe("active");
+    expect(api.count("POST", "/locations/[^/]+/connectors/[^/]+/reactivate")).toBe(2); // each waiting one restarted once
+  });
+
+  it("connectorOutcome applies to new connectors and settleConnector settles one", async () => {
+    const api = new FakeAPI({ connectorOutcome: "stuck" });
+    const c = api.client();
+    await expect(c.accounts.createCustomer(spec({ connector: ConnectorSpec.netsapiens(CONN.config.api_url as string, CONN.config.domain as string, "test-key-123", { timeout: 30 }) }))).rejects.toBeInstanceOf(AccountError);
+    api.connectorOutcome = "active";
+    const waiting = [...api._connectors.values()];
+    expect(waiting.every((x) => x.status === "connecting")).toBe(true); // not flipped by the knob
+    expect(api.settleConnector(waiting[0].id)).toBe(1);
+    expect(api.settleConnector(waiting[1].location_id, "error")).toBe(1);
+    expect(waiting.map((x) => x.status)).toEqual(["active", "error"]);
   });
 
   it("addTeam and setConnector stop on a connector error", async () => {

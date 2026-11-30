@@ -89,9 +89,10 @@ describe("path_argument_vectors.json", () => {
 });
 
 describe("the copies", () => {
-  it("the six vector files are all here", () => {
+  it("the eight vector files of version 4 are all here", () => {
     expect(readdirSync(fixtures).filter((f) => f.endsWith(".json")).sort()).toEqual([
-      "after_call_parse_vectors.json", "canonical_vectors.json", "delivery_key_vectors.json", "fake_strictness_vectors.json", "path_argument_vectors.json", "retry_after_vectors.json",
+      "after_call_parse_vectors.json", "canonical_vectors.json", "delivery_key_vectors.json", "fake_behaviour_vectors.json", "fake_strictness_vectors.json",
+      "line_vectors.json", "path_argument_vectors.json", "retry_after_vectors.json",
     ]);
   });
   it("match the reference copies when IC_SHARED_VECTORS_DIR is set", () => {

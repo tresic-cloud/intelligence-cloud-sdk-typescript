@@ -57,6 +57,7 @@ const ic = new Client({
   // keepUnknownFields: false,                           (true keeps fields the reference doesn't list yet)
   // deadline: 120,                                      (seconds one API request may take in all: sign-in, renewal, retries and waits included; see "Retries")
   // maxRetries: 3,
+  // sleep, clock: test hooks (see below)
   // maskNumbers: true,                                  (client.conversations shows caller numbers as their last four digits; false shows them in full)
   // appUrl: "https://app.intelligence.cloud",           (links on call and alert briefs; https only)
   // userAgent: "riverbend-bi-sync/1.0",
@@ -64,6 +65,8 @@ const ic = new Client({
 ```
 
 If you pass your own `fetch`, keep certificate verification on.
+
+Two options are **test hooks**: `sleep` (default a `setTimeout` wait, in milliseconds) is called for every wait (retries, Retry-After, connector checks), and `clock` (default `performance.now`, milliseconds) is read for the deadline. Pass your own to run waits instantly or drive time in a test (`@intelligence-cloud/sdk/testing` passes a no-op `sleep`). `timeout` is the per-attempt HTTP timeout; it is not the connector settle timeout, which `ConnectorSpec.timeout` sets (default 600 seconds).
 
 `keepUnknownFields: true` passes on response fields the reference doesn't list yet, so you can use a new field before you update the SDK. It applies to the customer-lifecycle (admin) reads: `/me`, sign-in and every conversation-data read (calls, transcripts, alerts, tasks, insights) always keep only the documented fields, and the one-time sign-in link is never passed on.
 
@@ -204,11 +207,11 @@ Each processed call at the location is POSTed to the URL (`type: "end_of_call_su
 - Treat the event as a notification: read the call with `getCall(event.call.id)` before you write anything from it into another system. A 404 means drop it.
 - Three attempts in all, then the delivery is dropped.
 - **Store by call id and upsert.** The same call can arrive again (retries, calls with several legs), and **a later delivery can carry newer data**: it replaces the earlier one. Store each delivery durably under `upsertKey(event)` (the call id) before acknowledging. Never drop a delivery because its call id was seen before.
-- **Check, store, remember.** `Deduplicator.seen(event)` only checks whether this exact delivery was remembered; `remember(event)` records it and is called **after** your durable write. In order: parse, then if `seen(event)` answer 2xx, then upsert under `upsertKey(event)`, then `remember(event)`, then answer 2xx. If the write fails, answer 5xx and do not remember: the sender's retry is then processed. An exact re-delivery is the same event type, location and call id with the same content (a SHA-256 of the canonical JSON body, because the payload carries no version marker); a later delivery with newer data is not seen. **Limits of the check.** Two identical deliveries that arrive at the same moment can both be "not seen" (neither is remembered yet): that is harmless because storing is an upsert. A delivery that differs from an earlier one only in a field the published event does not list is treated as a duplicate, because unlisted fields are dropped before the key is made. `seen` and `remember` take an event, a parsed body or the raw request body (which must be I-JSON: valid UTF-8, no lone surrogates, no repeated key in one object, only finite numbers; the parsers refuse anything else); a plain id is refused (`InvalidRequestError`), because an id alone cannot tell newer data apart.
+- **Check, compare, store, remember.** `Deduplicator.seen(event)` only checks whether this exact delivery was remembered; `remember(event)` records it and is called **after** your durable write. In order: parse, then if `seen(event)` answer 2xx, then load what is stored under `upsertKey(event)`, then if `isOlder(event, stored)` call `remember(event)` and answer 2xx without storing, else upsert, then `remember(event)`, then answer 2xx. If the write fails, answer 5xx and do not remember: the sender's retry is then processed. `isOlder(event, stored)` compares the events' own `timestamp` fields (`stored` is the stored event, its body or its timestamp; false when either has none). **Ordering relies on the event's timestamp; when two deliveries carry the same timestamp, the later arrival wins.** Without the comparison, a v1 that failed to store and is retried after v2 was stored would overwrite newer data with older. An exact re-delivery is the same event type, location and call id with the same content (a SHA-256 of the canonical JSON body, because the payload carries no version marker); a later delivery with newer data is not seen. **Limits of the check.** Two identical deliveries that arrive at the same moment can both be "not seen" (neither is remembered yet): that is harmless because storing is an upsert. A delivery that differs from an earlier one only in a field the published event does not list is treated as a duplicate, because unlisted fields are dropped before the key is made. `seen` and `remember` take an event, a parsed body or the raw request body (which must be I-JSON: valid UTF-8, no lone surrogates, no repeated key in one object, only finite numbers; the parsers refuse anything else); a plain id is refused (`InvalidRequestError`), because an id alone cannot tell newer data apart.
 - The default store is **in memory and per process**: with more than one worker or process it misses deliveries the others remembered. Pass a shared store with `has(key)` and `add(key)` (both may be async), for example over a key-value store your workers share: `new Deduplicator({ store: { has: async (k) => (await kv.exists("ic:" + k)) === 1, add: async (k) => void (await kv.set("ic:" + k, "1", { expiresIn: 86400 })) } })`, where `kv` is your own client.
 
 ```ts
-import { Deduplicator, isUnknownEvent, parseAfterCallEvent, upsertKey } from "@intelligence-cloud/sdk";
+import { Deduplicator, isOlder, isUnknownEvent, parseAfterCallEvent, upsertKey } from "@intelligence-cloud/sdk";
 
 const dedup = new Deduplicator();             // in-memory LRU; pass { store } for a shared store (a database or cache)
 
@@ -216,6 +219,11 @@ const event = parseAfterCallEvent(rawBody);   // WebhookPayloadError (400) / Pay
 if (isUnknownEvent(event)) return;            // a type you don't handle: answer 2xx
 if (event.is_test || (await dedup.seen(event))) return;   // an exact re-delivery you already stored: answer 2xx
 try {
+  const stored = await db.get(upsertKey(event));            // what you stored for this call, or null
+  if (stored && isOlder(event, stored.timestamp)) {
+    await dedup.remember(event);              // an older delivery arriving late: keep the newer data
+    return;                                   // answer 2xx
+  }
   await db.upsert(upsertKey(event), event);   // durable, keyed on the call id: newer data replaces older
 } catch {
   return new Response(null, { status: 503 }); // not remembered: the sender's retry is processed
@@ -226,7 +234,7 @@ await dedup.remember(event);                  // only after the write
 
 `parseAfterCallEvent(body, { maxBytes })` refuses bodies over `MAX_EVENT_BYTES` (262144). The in-memory store keeps the last 10,000 delivery keys. The key is a SHA-256 of the RFC 8785 (JSON Canonicalization Scheme) text of the event as projected onto the published fields: numbers are IEEE-754 doubles written as in JavaScript, so integers beyond 2^53 collapse to the nearest double by rule, in every SDK language; the key is the same text in the Python and PHP SDKs for the same event (shared test vectors pin it). `examples/after-call-sample.json` is a sample event: post it to your receiver locally, e.g. `curl -X POST http://localhost:3000/api/ic-webhook/$IC_WEBHOOK_TOKEN -H 'Content-Type: application/json' -d @examples/after-call-sample.json`.
 
-The Next.js route handler in `examples/nextjs/app/api/ic-webhook/[token]/route.ts` shows the whole receiver: path token, size cap, parse, check, upsert, remember, respond, then read the call with `after()`.
+The Next.js route handler in `examples/nextjs/app/api/ic-webhook/[token]/route.ts` shows the whole receiver: path token, size cap, parse, check, compare with what is stored, upsert, remember, respond, then read the call with `after()`.
 
 ## Receiving the First Alert webhook
 
@@ -314,13 +322,15 @@ Optional settings go in one options object as the last argument; names are the c
 | `changeLicense(customer, userId, to, { teams?, line? })` | `"base_manager"` or `"base_user"`, moving their own line between the team and Management | `Member` |
 | `moveUser(customer, userId, { fromTeam, toTeam })` | Moves a Base User's membership and line, or swaps one of a manager's teams; call history stays with the old team | `Member` |
 | `changeLine(customer, userId, old, new)` | A Base User's line: their mapping and the team's lists (a line another Base User still holds stays listed). A manager's own line at Management only | `Member` |
-| `removeUser(customer, userId, { keepLines? })` | Clears groups and lines, then deactivates; `notes` names teams left with no manager in an alert group (alerts are not changed) | summary |
-| `activateAlerts(customer, { team? })` | Switches alerts on for every team | `{ switchedOn, noManager }` (noManager: teams whose alert groups have no manager, with those groups) |
+| `removeUser(customer, userId, { keepLines? })` | Clears groups and lines, then deactivates; `notes` names teams left with no manager in an alert group (alerts are not changed) | `RemovalSummary` (`userId`, `license`, `releasedLines`, `deactivated`, `notes`) |
+| `activateAlerts(customer, { team? })` | Switches alerts on for every team | `AlertActivation` (`switchedOn`, `noManager`: `NoManagerTeam[]`, the teams whose alert groups have no manager, with those groups) |
 | `sendInvitations(customer, { userIds? })` | Sends invitations not yet sent or expired; re-sends to `userIds` | user ids |
 | `listMembers(customer, { license?, team? })` | Everyone, with license (`base_user`, `base_manager`, `integration`, `other`), teams and lines | `Member[]` |
-| `licenseReport(customer)` | People by license and the number of teams (Management not counted) | counts and members |
-| `syncLines(customer, { dryRun? })` | Makes every line list match the people. Someone with After Call and one line who reads back as `other` keeps their line and is listed under `other` | changes |
-| `offboardCustomer(customer, { deactivateCompany? })` | Pauses webhooks, stops every connector, deactivates integration users and the company | summary |
+| `licenseReport(customer)` | People by license and the number of teams (Management not counted) | `LicenseReport` (`baseUser`, `baseManager`, `integration`, `other`, `teams`, `members`) |
+| `syncLines(customer, { dryRun? })` | Makes every line list match the people. Someone with After Call and one line who reads back as `other` keeps their line and is listed under `other` | `LineSyncReport` (`teams`: `TeamLines` by location id, `applied`) |
+| `offboardCustomer(customer, { deactivateCompany? })` | Pauses webhooks, stops every connector, deactivates integration users and the company | `OffboardSummary` |
+
+The results have the same field names in every SDK (camelCase here). A `Member` lists **every** team the person is on after the call, not only the teams named in it. A line (extension or number) must be the whole value `+?[0-9*#]{1,32}`: `"21 10"` or `"21-10"` throws `InvalidRequestError` before any request.
 
 Every helper that takes `customer` also takes a company id. `team` is a `Team`, its location id or its name. Lines need a **running** connector: a refused mapping throws `AccountError` whose `.cause` is `ExtensionMappingError`, and no invitation is sent. An extension belongs to one location only. A line another location already holds reaches you as **`AccountError` → `ExtensionMappingError` → `ConflictError`** (message "Extension is already monitored at another location.", the clashing numbers on `.extensions`). Use `AccountError.find` instead of walking the chain:
 
@@ -349,12 +359,13 @@ for (const brief of await me.conversations.calls()) {       // today, newest fir
 const history = await me.conversations.callerHistory("5555550142", { limit: 5 });
 const detail = await me.conversations.brief(callId);         // summary, key points, tasks, sentiment, topics, alerts
 const tasks = await me.conversations.openTasks();
-const board = await me.conversations.teamView(teamId);       // for a manager: counts, alerts, open tasks, briefs
+const myTeam = (await me.conversations.teams()).find((t) => t.kind === "team")!;   // teams first, Management last
+const board = await me.conversations.teamView(myTeam);       // for a manager: counts, alerts, open tasks, briefs
 ```
 
 | Helper | Returns | Limits |
 |---|---|---|
-| `me()`, `teams()` | Who is signed in and the teams they can see. `me().lines` is `null`: the API gives a user login no way to read its own lines | |
+| `me()`, `teams()` | Who is signed in and the teams they can see: `kind === "team"` first in name order, Management last. `me().lines` is `null`: the API gives a user login no way to read its own lines | |
 | `calls({ day?, since?, until?, team?, number?, search?, limit? = 50 })` | `CallBrief[]`, newest first; default today | window at most 31 days, `limit` at most 200 |
 | `brief(callId)` | One `CallBrief` with key points, tasks, topics and the alerts it raised (read from one page of that day's alerts, so a day with more than 100 alerts can miss some) | no transcript, no recording |
 | `transcript(callId)` | The transcript of one call | one call per request |
@@ -543,18 +554,41 @@ export async function testResumesAfterAStop() {
 | `FakeAPI` | Does |
 |---|---|
 | `new FakeAPI({ connectorOutcome = "active", role = "admin", strict = true })` | A new, empty fake |
-| `client({ role?, ...clientOptions })` | A real `Client` (role "admin" or "user"); waits do not sleep unless you pass `sleep`. `fetch` is refused |
-| `await seedCustomer({ teams = 1, people = true })` | Riverbend Auto Group through the account layer: teams, Management, two Base Users per team, one manager. Returns `SeededCustomer` (`customer`, `companyId`, `baseUsers`, `managers`) |
-| `seedCalls(n = 3, { locationId, day, alerts = true, tasks = true })` | Fictional calls with details, tasks and alerts (555-01xx numbers). Returns the call ids, newest first |
-| `connectorOutcome` | `"active"`, `"connected"`, `"error"` or `"stuck"` (never settles) for connectors created from now on |
-| `failNext({ status, network, method, path, retryAfter, afterProcessing })` | The next matching request fails once: an HTTP status, or `network: "connect"` (never left), `"read_timeout"`, `"write_timeout"` or `"reset"` (the request may have left) or `"undecodable"` (an answer that cannot be read). Each raises the error Node's fetch gives for that failure; `requestSent` is false only for "connect". A status answers **before** the platform acts (a renewal's refresh token is not used); with `afterProcessing: true` the platform acts first (the token is rotated), as a gateway error after processing would. A network failure other than "connect" on a renewal has used its token |
+| `client({ role?, asUser?, ...clientOptions })` | A real `Client` (role "admin" or "user"); waits do not sleep unless you pass `sleep`. `fetch` is refused. `asUser` (role "user"): the id or email of a seeded person, so their calls, alerts, tasks and Insights Hub access follow their license and teams; clients for the same person share that login's sessions |
+| `await seedCustomer({ teams = 1, people = true })` | Riverbend Auto Group through the account layer: teams, Management, two Base Users per team, one manager. Returns `SeededCustomer` (`customer`, `companyId`, `baseUsers`, `managers`, `people`: `SeededPerson` with `userId`, `email`, `license`, `teams`, `lines`) |
+| `seedCalls(n = 3, { locationId, day, alerts = true, tasks = true, recording = false, topics = false })` | Fictional calls with details, tasks and alerts (555-01xx numbers), each reaching a seeded Base User's line in turn. `recording: true` adds a recording link (example.com, expires in two hours); `topics: true` fills topic volumes and rising topics. Returns the call ids, newest first |
+| `connectorOutcome` | `"active"`, `"connected"`, `"error"` or `"stuck"` (never settles) for connection attempts made after it is set (a connector created or restarted later); it does not change connectors already waiting |
+| `settleConnector(connectorIdOrLocation, outcome = "active")` | Settle connectors that are waiting: the one with this id, or every waiting one at this location ("active", "connected" or "error") |
+| `failNext({ status, network, signIn, method, path, retryAfter, afterProcessing })` | The next matching request fails once: the next sign-in answers `signIn: "mfa_required"`, `"password_expired"` or `"invalid_credentials"`; or an HTTP status, or `network: "connect"` (never left), `"read_timeout"`, `"write_timeout"` or `"reset"` (the request may have left) or `"undecodable"` (an answer that cannot be read). Each raises the error Node's fetch gives for that failure; `requestSent` is false only for "connect". A status answers **before** the platform acts (a renewal's refresh token is not used); with `afterProcessing: true` the platform acts first (the token is rotated), as a gateway error after processing would. A network failure other than "connect" on a renewal has used its token |
 | `failWrite(nth = 1, status = 400)`, `networkDown(down = true)`, `rateLimit(count = 1, retryAfter = 1)`, `expireAccessTokens()` | Simpler knobs: the nth write fails; no network; 429s; every access token expires (the next call renews) |
-| `requests`, `writes`, `writesSince(start)`, `count(method, pathRegex)`, `resetLog()`, `authLog` | The request log (sign-in and renewal are in `authLog`: "login", "refresh", and "refresh_reused" when a used refresh token was sent again, which ends every session of that login, as on the platform) |
+| `requests`, `writes`, `writesSince(start)`, `count(method, pathRegex)`, `resetLog()`, `authLog` | The request log: **every** request the fake received, including those a knob answered, each with `answer` (the HTTP status, or `"network:connect"` and the like), so retries can be counted. Sign-in and renewal attempts are in `authLog` ("login", "refresh", and "refresh_reused" when a used refresh token was sent again, which ends every session of that login, as on the platform) |
 | `products(uid, lid)`, `numbers(uid, connectorId?)`, `faNumbers(lid)`, `ihNumbers(lid)`, `groupMembers(lid, name)` | State to assert on |
 
 That table is the whole supported surface; anything else on `FakeAPI` starts with an underscore (or is the client's wiring) and may change.
 
 **Strict mode** (`strict: true`) answers with the API's error shape when a request is not what the published spec defines: an unknown path or method (404); an unknown query parameter, or a query value of the wrong type (whole number, true/false), outside its enum or range, or not in its format (uuid, date-time) (400); a body missing a required top-level field, carrying a top-level field the spec does not define, or with a top-level value of the wrong JSON type, outside its enum or not in its format, including each item of a top-level list (422). Formats are the ones the spec names: a whole number is `-?(0|[1-9][0-9]*)`, a date is `YYYY-MM-DD` and a real calendar day, a date-time has seconds, a `T` and `Z` or `±HH:MM` and a real calendar time, a uuid is all lower case or all upper case with hyphens. The spec lists only `netsapiens` as a connector type, so strict mode refuses any other (`strict: false` lets one through). It does **not** check nested objects, rules that join several fields, or how the platform searches and sorts, and it can only refuse what the spec states. Code that passes against it still needs one run against a test company before release.
+
+## Upgrading from 0.2
+
+- **Connectors in account helpers:** a connector that does not settle, or ends in error, arrives as `AccountError` (step `"connectors"`) whose cause is `ConnectorTimeoutError` or `ConnectorError`, once everything else is built. A 0.2-style `catch (e instanceof ConnectorTimeoutError)` around `addTeam` no longer catches it:
+
+```ts
+try {
+  await admin.accounts.addTeam(customer, team, connector);
+} catch (err) {
+  if (!(err instanceof AccountError)) throw err;
+  if (err.find(ConnectorTimeoutError)) {      // still settling: run addTeam again later
+    // ...
+  } else if (err.find(ConnectorError)) {      // ended in error: check stateReason, fix the key, run again
+    // ...
+  } else throw err;
+}
+```
+
+  The settle timeout is `ConnectorSpec.timeout` (600 s). The client's `timeout` and the `{ timeout }` option of the low-level `connectors.createConnector`, `reactivateConnector` and `deactivateConnector` methods apply only to those methods and HTTP attempts.
+- `Deduplicator.isDuplicate` is gone: `seen(event)` checks, `remember(event)` records after your write (see "Receiving the After Call webhook").
+- A line with a space or a dash is refused before sending; `conversations.teams()` lists Management last.
+- See `CHANGELOG.md` for every breaking change.
 
 ## Running helpers from more than one process
 
@@ -611,13 +645,14 @@ Measured against `@intelligence-cloud/sdk/testing` with a fresh client (one `GET
 | `createCustomer`, re-run | 18 | 18 |
 | `addBaseUser` (customer passed as a company id) | 36 | 90 |
 | `addBaseManager` (on every team, Customer object) | 32 | 158 |
-| `activateAlerts` (Customer object; company id) | 17; 21 | 107; 120 |
+| `activateAlerts` (Customer object; company id), rules off before the call | 15; 21 | 105; 120 |
+| `setAlerts` (both phrase alerts, Customer object) | 8 | 62 |
 | `syncLines` (Customer object; company id) | 11; 19 | 65; 100 |
 | `licenseReport` (Customer object; company id) | 8; 16 | 35; 70 |
 | `calls` (one page) | 2 | 2 |
 | `brief` | 3 | 3 |
 
-A helper given a company id reads the whole layout first (for a 1-team customer 9 requests: the company, its locations, and each location's groups, rules and connectors, plus the domains); given a `Customer` object it reads only the location list it checks the object against (1 request), plus the groups and rules of each team whose ids it uses (2 per team), so a stale object cannot send a write to the wrong group or rule (a helper that needs a group the team no longer has stops with `InvalidRequestError` before its first write), and passing the object saves 8 requests on a 1-team customer and 35 on a 10-team one for `syncLines` and `licenseReport`. If a team was added or stopped elsewhere the object is refreshed in place (`refreshedAt` says when it was last checked). The counts assume two Base Users per team and one manager, a connector that settles at its first check, and the customer passed as an object to `addTeam`. **Each further 10 seconds a new connector takes to settle adds one request per connector** (one status check). At 5 a second a 10-team `addBaseManager` takes about 30 seconds; the client's retries absorb short 429 bursts.
+A helper given a company id reads the whole layout first (for a 1-team customer 9 requests: the company, its locations, and each location's groups, rules and connectors, plus the domains); given a `Customer` object it reads only the location list it checks the object against (1 request), plus the groups and rules of each team whose ids it uses (2 per team), so a stale object cannot send a write to the wrong group or rule (a helper that needs a group the team no longer has stops with `InvalidRequestError` before its first write), and passing the object saves 8 requests on a 1-team customer and 35 on a 10-team one for `syncLines` and `licenseReport`. **Worked total:** setting up a ten-team customer end to end with a `Customer` object (create, nine `addTeam`, both phrase alerts, one manager per team, three Base Users per team, activate) takes **2,497 requests**, about **8.3 minutes** at 5 requests a second (a test pins it). If a team was added or stopped elsewhere the object is refreshed in place (`refreshedAt` says when it was last checked). The counts assume a freshly seeded customer with two Base Users per team and one manager, alert rules off before `activateAlerts`, a connector that settles at its first check, and the customer passed as an object to `addTeam`. **Each further 10 seconds a new connector takes to settle adds one request per connector** (one status check). At 5 a second a 10-team `addBaseManager` takes about 30 seconds; the client's retries absorb short 429 bursts.
 
 ## Examples
 

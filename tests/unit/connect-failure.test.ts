@@ -88,7 +88,7 @@ describe("failNext network kinds", () => {
     api.seedCalls(1);
     api.failNext({ network: "connect", path: "/auth/login" });
     expect((await api.client().conversations.calls()).length).toBe(1);
-    expect(api.authLog.map(([k]) => k)).toEqual(["login"]);
+    expect(api.authLog.map(([k]) => k)).toEqual(["login", "login"]); // every attempt is logged
   });
 
   it("after a connect failure on renewal the refresh token is sent again", async () => {
@@ -99,6 +99,6 @@ describe("failNext network kinds", () => {
     api.expireAccessTokens();
     api.failNext({ network: "connect", path: "/auth/refresh" });
     expect((await me.conversations.calls()).length).toBe(1);
-    expect(api.authLog.map(([k]) => k)).toEqual(["login", "refresh"]);
+    expect(api.authLog.map(([k]) => k)).toEqual(["login", "refresh", "refresh"]);
   });
 });

@@ -15,6 +15,7 @@ import {
   MAX_EVENT_BYTES,
   parseAfterCallEvent,
   PayloadTooLargeError,
+  isOlder,
   upsertKey,
   WebhookPayloadError,
   type AfterCallSummaryEvent,
@@ -47,7 +48,13 @@ export async function POST(request: Request, { params }: { params: Promise<{ tok
   }
   if (event.is_test || (await dedup.seen(event))) return new Response(null, { status: 204 }); // an exact re-delivery
   try {
+    const stored = await loadDelivery(upsertKey(event)); // what we stored for this call, or null
+    if (stored && isOlder(event, stored.timestamp)) {
+      await dedup.remember(event); // an older delivery arriving late: keep the newer data
+      return new Response(null, { status: 204 });
+    }
     await upsertDelivery(upsertKey(event), event); // durable, keyed on the call id: newer data replaces older
+    // (when two deliveries carry the same timestamp, the later arrival wins)
   } catch {
     return new Response(null, { status: 503 }); // not remembered: the sender's retry is processed
   }
@@ -62,6 +69,11 @@ async function enrich(event: AfterCallSummaryEvent) {
   // A 404 means this login can't see it (map every line to the integration user): drop it.
   const call = await ic.getCall(event.call.id);
   await upsertCall(call.id!, { when: call.call_date, summary: call.summary, sentiment: call.sentiment });
+}
+
+async function loadDelivery(_callId: string): Promise<AfterCallSummaryEvent | null> {
+  // your durable store: the delivery kept under this call id, or null
+  return null;
 }
 
 async function upsertDelivery(_callId: string, _event: AfterCallSummaryEvent) {
