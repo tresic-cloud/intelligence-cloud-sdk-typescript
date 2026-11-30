@@ -94,9 +94,10 @@ describe("the copies", () => {
       "after_call_parse_vectors.json", "canonical_vectors.json", "delivery_key_vectors.json", "fake_strictness_vectors.json", "path_argument_vectors.json", "retry_after_vectors.json",
     ]);
   });
-  it("match the shared folder when it is on this machine", () => {
-    const shared = "/private/tmp/claude-501/-Users-robertgalop-Dev/7ebbbd38-ce89-42da-b25d-ac8d3f58f6de/scratchpad/shared-vectors/";
-    if (!existsSync(shared)) return;
+  it("match the reference copies when IC_SHARED_VECTORS_DIR is set", () => {
+    const dir = process.env.IC_SHARED_VECTORS_DIR;
+    if (!dir || !existsSync(dir)) return;
+    const shared = dir.endsWith("/") ? dir : dir + "/";
     for (const f of readdirSync(fixtures).filter((x) => x.endsWith(".json"))) {
       expect(readFileSync(new URL(f, fixtures)).equals(readFileSync(shared + f)), f).toBe(true);
     }
