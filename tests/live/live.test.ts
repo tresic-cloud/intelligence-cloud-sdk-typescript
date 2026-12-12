@@ -153,9 +153,20 @@ describe.runIf(LIVE)("live: admin (test reseller)", () => {
     check(vertical, "vertical");
     verticalId = vertical!.id!;
     if (USE_KEY) {
-      // the product list, the connector types and the MFA summary are not available with an API key
-      await expect(admin.products.listProducts()).rejects.toBeInstanceOf(ApiKeyNotAllowedError);
-      await expect(admin.connectors.listConnectorTypes()).rejects.toBeInstanceOf(ApiKeyNotAllowedError);
+      // the product list and the connector types: either answer is accepted (the platform may give them a
+      // scope), and which one is recorded; the MFA summary is never available with an API key
+      const either = async (name: string, read: () => Promise<{ data?: unknown }>, ok: (data: any) => boolean) => {
+        try {
+          const r = await read();
+          check(ok(r.data), `${name} listed`);
+          console.info(`with an API key: ${name} answered 200`);
+        } catch (e) {
+          check(e instanceof ApiKeyNotAllowedError, `${name}: 200 or ApiKeyNotAllowedError`);
+          console.info(`with an API key: ${name} answered 403 API_KEY_NOT_ALLOWED`);
+        }
+      };
+      await either("products", () => admin.products.listProducts(), (d) => (d ?? []).some((x: { key?: string }) => x.key === "insights-hub"));
+      await either("connector types", () => admin.connectors.listConnectorTypes(), (d) => (d ?? []).some((x: { key?: string }) => x.key === "netsapiens"));
       await expect(admin.companies.getCompaniesMfaSummary(resellerId)).rejects.toBeInstanceOf(ApiKeyNotAllowedError);
       return;
     }
