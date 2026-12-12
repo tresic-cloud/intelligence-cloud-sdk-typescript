@@ -139,14 +139,28 @@ describe("requests with a key", () => {
     expect(requests).toHaveLength(1);
   });
 
-  it("403 API_KEY_NOT_ALLOWED is ApiKeyNotAllowedError naming the operation by its path template", async () => {
-    const { client } = keyClient(() => jsonResponse(403, { error: { code: "API_KEY_NOT_ALLOWED", message: "API keys cannot be used for this request.", request_id: "req-1" } }));
-    const err = await client.companies.updateCompany("0193b6d0-0000-7a3b-8c4d-00000000abcd", { mfa_enforced: false } as never).catch((e) => e);
+  it("403 API_KEY_NOT_ALLOWED from the platform is ApiKeyNotAllowedError naming the operation", async () => {
+    const { client, requests } = keyClient(() => jsonResponse(403, { error: { code: "API_KEY_NOT_ALLOWED", message: "API keys cannot be used for this request.", request_id: "req-1" } }));
+    const err = await client.products.listProducts().catch((e) => e);
+    expect(requests).toHaveLength(1); // sent: the platform may open it to keys later
     expect(err).toBeInstanceOf(ApiKeyNotAllowedError);
     expect(err).toBeInstanceOf(ApiError);
     expect(err.status).toBe(403);
-    expect(err.message).toBe("HTTP 403 API_KEY_NOT_ALLOWED: PATCH /companies/{companyId} is not available with an API key. (request_id req-1)");
-    expect(err.message).not.toContain("abcd");
+    expect(err.operation).toBe("GET /products");
+    expect(err.message).toBe("HTTP 403 API_KEY_NOT_ALLOWED: GET /products is not available with an API key. (request_id req-1)");
+  });
+
+  it("requests no key may make are refused before sending, as in every SDK", async () => {
+    const { client, requests } = keyClient(() => me());
+    const cid = "0193b6d0-0000-7a3b-8c4d-00000000abcd";
+    const mfa = await client.companies.updateCompany(cid, { mfa_enforced: false } as never).catch((e) => e);
+    expect(mfa).toBeInstanceOf(ApiKeyNotAllowedError);
+    expect(mfa.operation).toBe("PATCH /companies/{companyId}");
+    expect(mfa.message).not.toContain("abcd");
+    const summary = await client.companies.getCompaniesMfaSummary(cid).catch((e) => e);
+    expect(summary).toBeInstanceOf(ApiKeyNotAllowedError);
+    expect(summary.operation).toBe("GET /resellers/{resellerId}/companies/mfa");
+    expect(requests).toHaveLength(0);
   });
 
   it("another 403 stays an ApiError", async () => {
@@ -163,9 +177,9 @@ describe("requests with a key", () => {
     expect(requests).toHaveLength(3);
   });
 
-  it("logout does nothing with a key", async () => {
+  it("logout() on a key client is InvalidRequestError, as in every SDK", async () => {
     const { client, requests } = keyClient(() => me());
-    await client.logout();
+    await expect(client.logout()).rejects.toBeInstanceOf(InvalidRequestError);
     expect(requests).toHaveLength(0);
   });
 });

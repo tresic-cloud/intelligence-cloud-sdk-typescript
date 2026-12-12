@@ -839,7 +839,7 @@ export class Accounts {
     bool(spec.mfaOff, "mfaOff");
     if (spec.mfaOff) {
       if (c.core.authMethod === "api_key") {
-        throw new ApiKeyNotAllowedError(403, "API_KEY_NOT_ALLOWED", "Switching sign-in codes off is not available with an API key.", { operationId: "updateCompany" });
+        throw new ApiKeyNotAllowedError(403, "API_KEY_NOT_ALLOWED", "Switching sign-in codes off is not available with an API key.", { operationId: "updateCompany", operation: "PATCH /companies/{companyId}" });
       }
       warnMfaOffDeprecated(c.core.quietDeprecations);
     }

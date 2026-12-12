@@ -21,10 +21,10 @@ import { pathArg } from "./util.js";
 import { checkBody } from "./bodycheck.js";
 import { project, projectKeepingUnknown, RECORDING_FIELDS } from "./projection.js";
 import { MemoryTokenStore, type TokenStore, type Tokens } from "./tokens.js";
-import { isApiKey } from "./apikey.js";
+import { isApiKey, refusedWithKey } from "./apikey.js";
 
 export const DEFAULT_BASE_URL = "https://app.intelligence.cloud/api/v1";
-export const SDK_VERSION = "0.4.0";
+export const SDK_VERSION = "0.4.1";
 
 /** How a client signs in: with an API key, or with an email and password (deprecated). */
 export type AuthMethod = "api_key" | "password";
@@ -135,7 +135,7 @@ export interface ClientOptions {
    * alerts, tasks, insights) are always reduced to the documented fields.
    */
   keepUnknownFields?: boolean;
-  /** Sent as `User-Agent`. Default `intelligence-cloud-sdk-typescript/0.4.0`. */
+  /** Sent as `User-Agent`. Default `intelligence-cloud-sdk-typescript/0.4.1`. */
   userAgent?: string;
   /** A `fetch` implementation. Default: the global `fetch` (Node 20+, Next.js). Keep certificate verification on in any client you pass. */
   fetch?: typeof fetch;
@@ -334,6 +334,14 @@ export class Core {
     const query = buildQuery(operationId, op.query, opts.query ?? {});
     const url = this.url(op, pathArgs, query);
     if (op.hasBody) checkBody(operationId, op.body, opts.body); // the JSON types of the top-level fields: before any request
+    if (this.apiKey !== null && refusedWithKey(operationId, op.hasBody ? opts.body : undefined)) {
+      const what = `${op.method} ${op.path}`;
+      throw new ApiKeyNotAllowedError(403, "API_KEY_NOT_ALLOWED", apiErrorText(403, "API_KEY_NOT_ALLOWED", null, `${what} is not available with an API key.`), {
+        operationId,
+        operation: what,
+        serverMessage: null,
+      });
+    }
     if (op.method !== "GET") this.writes++;
     const res = await this.send(op.method, url, {
       body: op.hasBody ? opts.body ?? {} : undefined,
@@ -388,7 +396,7 @@ export class Core {
 
   /** Ends ALL sessions of this user (web app too) and forgets the tokens. */
   async logout(): Promise<void> {
-    if (this.apiKey !== null) return; // an API key has no session
+    if (this.apiKey !== null) throw new InvalidRequestError("logout() is for email and password sign-in; a client with an API key needs none.");
     const t = await this.store.get();
     if (t && t.accessToken) {
       const res = await this.send("POST", `${this.baseUrl}/auth/logout`, { auth: true, operationId: "logout", body: {}, budget: this.newBudget() });
@@ -725,7 +733,7 @@ export class Core {
     if (res.status === 403 && code === "API_KEY_NOT_ALLOWED") {
       const op = (OPERATIONS as Record<string, OperationSpec | undefined>)[operationId];
       const what = op ? `${op.method} ${op.path}` : operationId;
-      return new ApiKeyNotAllowedError(res.status, code, apiErrorText(res.status, code, requestId, `${what} is not available with an API key.`), extra);
+      return new ApiKeyNotAllowedError(res.status, code, apiErrorText(res.status, code, requestId, `${what} is not available with an API key.`), { ...extra, operation: what });
     }
     if (res.status === 401 && this.apiKey !== null) {
       return new AuthError(res.status, code ?? "API_KEY_INVALID", apiErrorText(res.status, code ?? "API_KEY_INVALID", requestId, "The API key cannot be used: it is not valid, has expired or was revoked. Ask for a new key."), extra);

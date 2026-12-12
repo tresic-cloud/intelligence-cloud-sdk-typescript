@@ -71,3 +71,17 @@ export function redactKeys(text: string): string {
     return "icl_[REDACTED]";
   });
 }
+
+// Operations of the published API that no key will ever use: the platform answers 403 API_KEY_NOT_ALLOWED. The
+// client refuses them before sending anything. Other refusals (a route the platform has not opened to keys yet)
+// come from the platform's answer, so the client never blocks a route once it is opened. The same list in every SDK.
+const REFUSED_OPERATIONS = new Set(["login", "logout", "refresh", "getCompaniesMfaSummary"]);
+// Body fields no key may set, per operation.
+const REFUSED_FIELDS: Record<string, readonly string[]> = { updateCompany: ["mfa_enforced"] };
+
+/** True when a key may not make this request. */
+export function refusedWithKey(operationId: string, body: unknown): boolean {
+  if (REFUSED_OPERATIONS.has(operationId)) return true;
+  const fields = REFUSED_FIELDS[operationId];
+  return !!fields && !!body && typeof body === "object" && fields.some((f) => f in (body as object));
+}

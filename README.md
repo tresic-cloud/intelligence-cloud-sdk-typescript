@@ -17,11 +17,11 @@ npm install @intelligence-cloud/sdk
 
 The package holds only the compiled SDK and pulls in no dependencies.
 
-Alternative, from the source download: it includes a packed build, `intelligence-cloud-sdk-0.4.0.tgz`.
+Alternative, from the source download: it includes a packed build, `intelligence-cloud-sdk-0.4.1.tgz`.
 
 ```bash
 unzip typescript.zip -d vendor-src          # creates vendor-src/typescript
-npm install ./vendor-src/typescript/intelligence-cloud-sdk-0.4.0.tgz    # from your project
+npm install ./vendor-src/typescript/intelligence-cloud-sdk-0.4.1.tgz    # from your project
 ```
 
 ```ts
@@ -46,10 +46,10 @@ const same = new Client();   // with no credentials, the key is read from IC_API
 - A key acts as the user it belongs to, with that user's permissions. The account helpers need a full-access reseller admin key. A key stops working when it expires, when it is revoked, or when its user is deactivated.
 - The SDK checks the key's shape and checksum before sending anything; a key that fails (a pasted newline, a missing character) throws `InvalidRequestError`, which never contains the key.
 - A request with a key that cannot be used throws `AuthError` with `code: "API_KEY_INVALID"`. It is final: the SDK does not retry it. Ask for a new key.
-- Some requests are not available with an API key: sign-in, sign-in codes (MFA) and security settings, the product list, the connector types and the companies' MFA summary. They throw `ApiKeyNotAllowedError`, whose message names the operation. `CustomerSpec.mfaOff` throws it before anything is sent.
+- Some requests are not available with an API key: sign-in, the MFA settings (`mfa_enforced` on `updateCompany`, and `getCompaniesMfaSummary`), the product list and the connector types. They throw `ApiKeyNotAllowedError`; `operation` names the request (`"PATCH /companies/{companyId}"`). The client throws it before sending for sign-in and the MFA settings, which no key will ever make; the product and connector-type lists are sent, so they work once the platform opens them to keys. `CustomerSpec.mfaOff` throws it before anything is sent. `logout()` throws `InvalidRequestError`.
 - Keep the key in a secrets manager. Never put it in source code, a repository, a ticket, chat or email. The SDK removes keys from every error message it produces. `client.authMethod` says how a client signs in; the key itself is never exposed.
 
-**Email and password sign-in is deprecated** and will be retired on 31 March 2027. It still works in 0.4.0, and the client emits one `DeprecationWarning` (`IC_PASSWORD_SIGN_IN`) per process. Conversation reads (`client.conversations`, `client.intelligence`) still sign in with a frontline user's email and password until API keys for conversation data are available. Use either `apiKey` or `email` and `password`, never both.
+**Email and password sign-in is deprecated** and will be retired on 31 March 2027. It still works in 0.4.1, and the client emits one `DeprecationWarning` (`IC_PASSWORD_SIGN_IN`) per process. Conversation reads (`client.conversations`, `client.intelligence`) still sign in with a frontline user's email and password until API keys for conversation data are available. Use either `apiKey` or `email` and `password`, never both.
 
 Use one client per credential:
 
@@ -484,7 +484,7 @@ IntelligenceCloudError
 │   ├─ AuthError (401: the API key cannot be used, code API_KEY_INVALID; or sign-in failed, or the token could not be renewed)
 │   │   ├─ MfaRequiredError (the integration user's company has MFA on)
 │   │   └─ PasswordExpiredError
-│   ├─ ApiKeyNotAllowedError (403 API_KEY_NOT_ALLOWED: not available with an API key; the message names the operation)
+│   ├─ ApiKeyNotAllowedError (403 API_KEY_NOT_ALLOWED: not available with an API key; operation)
 │   ├─ NotFoundError (404: not found, or outside what this login can see)
 │   ├─ ConflictError (409: duplicate, already active or inactive, extension held elsewhere; .extensions)
 │   ├─ ValidationError (400, 422)

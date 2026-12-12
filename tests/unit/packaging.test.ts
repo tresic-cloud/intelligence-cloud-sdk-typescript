@@ -42,7 +42,7 @@ const ct = require("@intelligence-cloud/sdk/testing");
 console.log(JSON.stringify([typeof testing.FakeAPI, typeof ct.FakeAPI, "FakeAPI" in main, "FakeAPI" in cm, main.SDK_VERSION]));
 `,
     );
-    expect(JSON.parse(run("node", ["resolve.mjs"], app))).toEqual(["function", "function", false, false, "0.4.0"]);
+    expect(JSON.parse(run("node", ["resolve.mjs"], app))).toEqual(["function", "function", false, false, "0.4.1"]);
   });
 
   it("errors pass instanceof across module formats (a CommonJS fake, an ESM application)", () => {
