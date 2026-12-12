@@ -1,4 +1,4 @@
-import { Core, type BodyOf, type ClientOptions, type ItemOf, type ResponseOf } from "./core.js";
+import { Core, type AuthMethod, type BodyOf, type ClientOptions, type ItemOf, type ResponseOf } from "./core.js";
 import { ConnectorError, ConnectorTimeoutError, InvalidRequestError, ValidationError } from "./errors.js";
 import type { components } from "./generated/openapi.js";
 import {
@@ -91,7 +91,9 @@ function uniq<T>(xs: Iterable<T>): T[] {
  * - A signed-in person's own calls, tasks and alerts (user login): `client.conversations`, and the
  *   read helpers `client.intelligence.searchCalls(…)`, also on the client itself.
  *
- *     const ic = new Client({ email: process.env.IC_EMAIL!, password: process.env.IC_PASSWORD! });
+ *     const ic = new Client({ apiKey: process.env.IC_API_KEY! });   // or new Client(): reads IC_API_KEY
+ *
+ * Signing in with an email and password still works and is deprecated: it is retired on 31 March 2027.
  */
 export class Client {
   /** @internal transport, auth, retries, projection */
@@ -125,7 +127,7 @@ export class Client {
   /** The app's address for page links. */
   readonly appUrl: string;
 
-  constructor(options: IntelligenceClientOptions) {
+  constructor(options: IntelligenceClientOptions = {}) {
     const c = (this.core = new Core(options));
     this.maskNumbers = options.maskNumbers ?? true;
     this.appUrl = checkAppUrl(options.appUrl ?? DEFAULT_APP_URL);
@@ -484,7 +486,15 @@ export class Client {
   }
 
   // ================================================================ session
-  /** Ends ALL sessions of this user (web app and other jobs too). The SDK never calls it on its own. */
+  /** How this client signs in: `"api_key"` or `"password"` (deprecated). The key itself is never exposed. */
+  get authMethod(): AuthMethod {
+    return this.core.authMethod;
+  }
+
+  /**
+   * Ends ALL sessions of this user (web app and other jobs too). The SDK never calls it on its own. With an
+   * API key there is no session: it does nothing.
+   */
   logout(): Promise<void> {
     return this.core.logout();
   }

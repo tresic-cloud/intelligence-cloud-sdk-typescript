@@ -66,7 +66,7 @@ describe("auth", () => {
     api.loginStatus = { status: 200, body: { status: "mfa_required" } };
     const err = await api.client().account.getMe().catch((e) => e);
     expect(err).toBeInstanceOf(MfaRequiredError);
-    expect(err.message).toBe("Integration users need MFA off for their company. API keys arrive in December 2026.");
+    expect(err.message).toBe("Integration users need MFA off for their company, or use an API key.");
   });
 
   it("waits 60 s once on a login 429", async () => {

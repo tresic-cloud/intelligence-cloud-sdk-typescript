@@ -1,6 +1,6 @@
 // Create a customer, add a Base User and a Base Manager, then switch the alerts on. Administrator login.
-//   IC_ADMIN_EMAIL=... IC_ADMIN_PASSWORD=... node examples/node/create-customer.mjs          (dry run)
-//   IC_ADMIN_EMAIL=... IC_ADMIN_PASSWORD=... node examples/node/create-customer.mjs --apply  (make the changes)
+//   IC_API_KEY=... node examples/node/create-customer.mjs          (dry run)
+//   IC_API_KEY=... node examples/node/create-customer.mjs --apply  (make the changes)
 // Phrase lists come from you (ask your Tresic contact): put each list, one phrase per line, in the files
 // named by IC_THREAT_PHRASES_FILE and IC_UPSET_PHRASES_FILE. Without them the customer is still created,
 // and the two phrase alerts are listed in customer.pending until setAlerts adds them.
@@ -31,7 +31,6 @@ const spec = {
     process.env.IC_PBX_API_KEY ?? "",
   ),
   alerts: { customerThreat: threat ? { phrases: threat } : null, upsetCustomer: upset ? { phrases: upset } : null },
-  mfaOff: true,
 };
 const user = { email: "sam.ortiz@example.com", firstName: "Sam", lastName: "Ortiz" };
 const manager = { email: "dana.cho@example.com", firstName: "Dana", lastName: "Cho" };
@@ -45,7 +44,7 @@ if (!process.argv.includes("--apply")) {
   process.exit(0);
 }
 
-const admin = new Client({ email: process.env.IC_ADMIN_EMAIL, password: process.env.IC_ADMIN_PASSWORD });
+const admin = new Client({ apiKey: process.env.IC_API_KEY });
 try {
   const customer = await admin.accounts.createCustomer(spec);
   const team = customer.teams[0];

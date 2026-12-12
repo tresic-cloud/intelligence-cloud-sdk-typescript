@@ -1,6 +1,7 @@
 // Live suite. Opt in with IC_LIVE=1 (`npm run test:live`). Point it at a test reseller, never at a customer.
 // Everything comes from the environment; nothing about the test tenant is written here.
-//   IC_RESELLER_USER / IC_RESELLER_PASSWORD     reseller admin integration user
+//   IC_API_KEY                                  a full-access reseller admin API key (used when set)
+//   IC_RESELLER_USER / IC_RESELLER_PASSWORD     reseller admin integration user (deprecated; used without IC_API_KEY)
 //   IC_FRONTLINE_USER / IC_FRONTLINE_PASSWORD   frontline integration user, READ ONLY (shapes and counts only)
 //   SBX_NS_API_URL / SBX_NS_DOMAIN / SBX_NS_API_KEY   phone-system connector settings for the test company
 //   IC_LIVE_COMPANY_NAME        the test company this suite creates (or finds) and deactivates at the end
@@ -26,6 +27,7 @@ import {
   AccountError,
   AlertBrief,
   ApiError,
+  ApiKeyNotAllowedError,
   CallBrief,
   Client,
   TaskBrief,
@@ -42,6 +44,7 @@ import {
 
 const LIVE = process.env.IC_LIVE === "1";
 const env = (k: string) => process.env[k] ?? "";
+const USE_KEY = env("IC_API_KEY") !== "";
 const COMPANY_NAME = env("IC_LIVE_COMPANY_NAME");
 const LOCATION_NAME = env("IC_LIVE_LOCATION_NAME") || "SDK Test - Main";
 const EXPECT_CONNECTOR = env("IC_LIVE_EXPECT_CONNECTOR") || "error";
@@ -87,7 +90,7 @@ describe.runIf(LIVE)("live: admin (test reseller)", () => {
     team: { name: LOCATION_NAME, street: "1 Example Way", city: "Springfield", state: "IL", country: "US", zipcode: "62701", vertical: verticalId },
     connector: connector(),
     alerts: alerts(),
-    mfaOff: true,
+    mfaOff: !USE_KEY, // switching sign-in codes off is not available with an API key
     reactivate: true, // the previous run deactivated it
     ssoDomain: SSO_DOMAIN || null,
     companyId: customer?.companyId ?? null,
@@ -107,7 +110,9 @@ describe.runIf(LIVE)("live: admin (test reseller)", () => {
     for (const k of ["IC_LIVE_COMPANY_NAME", "IC_LIVE_EMAIL_PREFIX", "IC_LIVE_EMAIL_DOMAIN", "IC_LIVE_FREE_EXTENSION"]) {
       if (!env(k)) throw new Error(`set ${k}`);
     }
-    admin = new Client({ email: env("IC_RESELLER_USER"), password: env("IC_RESELLER_PASSWORD"), userAgent: "ic-sdk-ts-live-tests" });
+    admin = USE_KEY
+      ? new Client({ apiKey: env("IC_API_KEY"), userAgent: "ic-sdk-ts-live-tests" })
+      : new Client({ email: env("IC_RESELLER_USER"), password: env("IC_RESELLER_PASSWORD"), userAgent: "ic-sdk-ts-live-tests" });
   });
 
   afterAll(async () => {
@@ -143,12 +148,30 @@ describe.runIf(LIVE)("live: admin (test reseller)", () => {
   });
 
   it("catalogue reads", async () => {
-    const p = await admin.products.listProducts();
-    check((p.data ?? []).some((x) => x.key === "insights-hub"), "products listed");
     const v = await admin.locations.listVerticals();
     const vertical = (v.data ?? []).find((x) => x.key === (env("IC_LIVE_VERTICAL") || "csps-msps"));
     check(vertical, "vertical");
     verticalId = vertical!.id!;
+    if (USE_KEY) {
+      // the product list and the connector types: either answer is accepted (the platform may give them a
+      // scope), and which one is recorded; the MFA summary is never available with an API key
+      const either = async (name: string, read: () => Promise<{ data?: unknown }>, ok: (data: any) => boolean) => {
+        try {
+          const r = await read();
+          check(ok(r.data), `${name} listed`);
+          console.info(`with an API key: ${name} answered 200`);
+        } catch (e) {
+          check(e instanceof ApiKeyNotAllowedError, `${name}: 200 or ApiKeyNotAllowedError`);
+          console.info(`with an API key: ${name} answered 403 API_KEY_NOT_ALLOWED`);
+        }
+      };
+      await either("products", () => admin.products.listProducts(), (d) => (d ?? []).some((x: { key?: string }) => x.key === "insights-hub"));
+      await either("connector types", () => admin.connectors.listConnectorTypes(), (d) => (d ?? []).some((x: { key?: string }) => x.key === "netsapiens"));
+      await expect(admin.companies.getCompaniesMfaSummary(resellerId)).rejects.toBeInstanceOf(ApiKeyNotAllowedError);
+      return;
+    }
+    const p = await admin.products.listProducts();
+    check((p.data ?? []).some((x) => x.key === "insights-hub"), "products listed");
     const t = await admin.connectors.listConnectorTypes();
     check((t.data ?? []).some((x) => x.key === "netsapiens"), "netsapiens type");
     const mfa = await admin.companies.getCompaniesMfaSummary(resellerId);
@@ -203,6 +226,14 @@ describe.runIf(LIVE)("live: admin (test reseller)", () => {
     const got = await admin.accounts.getCustomer(c.companyId);
     check(got.management!.locationId === c.management!.locationId, "same management");
     check(JSON.stringify(got.teams[0]!.groups) === JSON.stringify(c.teams[0]!.groups), "same groups");
+  });
+
+  it.runIf(USE_KEY)("with an API key: setting mfa_enforced is refused (ApiKeyNotAllowedError), nothing changes", async () => {
+    check(admin.authMethod === "api_key", "key client");
+    check(customer?.companyId, "the test company exists");
+    const err = await admin.companies.updateCompany(customer!.companyId, { mfa_enforced: true } as never).catch((e) => e);
+    check(err instanceof ApiKeyNotAllowedError, "ApiKeyNotAllowedError");
+    check(err.status === 403 && err.code === "API_KEY_NOT_ALLOWED", "403 API_KEY_NOT_ALLOWED");
   });
 
   it("an alert level changes without touching phrases", async () => {

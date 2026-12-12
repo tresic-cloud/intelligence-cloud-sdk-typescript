@@ -31,6 +31,7 @@ const ERROR_TREE: [string, string][] = [
   // [class, parent]
   ["ApiError", "IntelligenceCloudError"],
   ["AuthError", "ApiError"],
+  ["ApiKeyNotAllowedError", "ApiError"],
   ["MfaRequiredError", "AuthError"],
   ["PasswordExpiredError", "AuthError"],
   ["NotFoundError", "ApiError"],
@@ -56,6 +57,7 @@ describe("the error tree", () => {
     IntelligenceCloudError: () => new sdk.IntelligenceCloudError("x"),
     ApiError: () => new sdk.ApiError(500, null, "x"),
     AuthError: () => new sdk.AuthError(401, null, "x"),
+    ApiKeyNotAllowedError: () => new sdk.ApiKeyNotAllowedError(403, "API_KEY_NOT_ALLOWED", "x"),
     MfaRequiredError: () => new sdk.MfaRequiredError(),
     PasswordExpiredError: () => new sdk.PasswordExpiredError(),
     NotFoundError: () => new sdk.NotFoundError(404, null, "x"),
@@ -94,7 +96,7 @@ describe("the error tree", () => {
     expect([e.status, e.code, e.requestId]).toEqual([409, "CONFLICT", "req-1"]);
     const m = new MfaRequiredError();
     expect(m.code).toBe("mfa_required");
-    expect(m.message).toContain("December 2026");
+    expect(m.message).toContain("API key");
     const t = new ConnectorTimeoutError({ id: "c1", status: "connecting" }, 600);
     expect(t).toBeInstanceOf(ConnectorError);
     expect([t.connectorId, t.status]).toEqual(["c1", "connecting"]);

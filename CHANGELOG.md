@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.4.0 (unreleased)
+
+### What changed for callers
+
+- **API key sign-in.** `new Client({ apiKey })`, or `new Client()` with the key in `IC_API_KEY`. The key is sent as `Authorization: Bearer <key>` on every request; there is no sign-in call, token or renewal. The key's shape and checksum are checked before anything is sent (`InvalidRequestError`, which never contains the key). `apiKey` with `email` or `password`, or with a `tokenStore`, is refused. `client.authMethod` is `"api_key"` or `"password"`. `logout()` does nothing with a key.
+- **A 401 with a key is final.** `AuthError` with `code: "API_KEY_INVALID"`; the SDK neither retries it nor signs in. A 503 is retried as before.
+- **New `ApiKeyNotAllowedError`** (an `ApiError`, 403 `API_KEY_NOT_ALLOWED`) for requests not available with an API key. Its message names the operation as `<METHOD> <path template>`, never the filled path.
+- **Email and password sign-in is deprecated** and will be retired on 31 March 2027. It still works; the client emits one `DeprecationWarning` (`IC_PASSWORD_SIGN_IN`) per process. Conversation reads keep using a frontline user's email and password until API keys for conversation data are available.
+- **`CustomerSpec.mfaOff` is deprecated.** With a key it throws `ApiKeyNotAllowedError` before anything is sent; with a password it works and warns once (`IC_MFA_OFF`).
+- **Keys never appear in error text.** Every error message and server message the SDK produces has `icl_` keys replaced (`icl_live_<lookup id>_[REDACTED]`); credentials are not printed with the client.
+- **Testing module.** `FakeAPI.client({ apiKey })` builds a key client that acts as the reseller admin; `FAKE_API_KEY` and `FAKE_REVOKED_API_KEY` (401 `API_KEY_INVALID`). With a key the fake refuses what the platform refuses: `/auth/*`, the product list, the connector types, the companies' MFA summary and switching MFA off, setting `mfa_enforced` on a company. The fake's own email and password clients emit no deprecation warning.
+- `MfaRequiredError` now reads "Integration users need MFA off for their company, or use an API key."
+- Shared vectors: `api_key_vectors.json` (valid and invalid keys).
+- The live suite runs with `IC_API_KEY` when it is set.
+- README: "Credentials" starts from an API key; "Upgrading from 0.3"; support at support@tresic.cloud.
+
 ## 0.3.0 (2026-12-01)
 
 The TypeScript SDK matches the Python reference for 0.3.0.

@@ -15,9 +15,14 @@
 import { Client, ConnectorSpec, InvalidRequestError, type Customer, type IntelligenceClientOptions } from "@intelligence-cloud/sdk";
 import { OPERATIONS } from "../generated/spec.js";
 import { maskedConfig } from "../secrets.js";
+import { isApiKey } from "../apikey.js";
 import type { OperationSpec, QueryParamRule, ValueRule } from "../spec-types.js";
 
 export const RESELLER = "00000000-0000-4000-8000-0000000000aa";
+/** A fictional API key the fake accepts: `api.client({ apiKey: FAKE_API_KEY })` acts as the fake's reseller admin. The fake accepts any key with a valid shape and checksum. */
+export const FAKE_API_KEY = "icl_live_HJI6vuAifyVe_Ydfo058NlTElsVwqOIb6WRZnVRgHsLJa65oxgZnklfB_0s3z7Z";
+/** A fictional API key the fake treats as revoked: every request answers 401 `API_KEY_INVALID`. */
+export const FAKE_REVOKED_API_KEY = "icl_live_000000000000_0000000000000000000000000000000000000000000_3x6H6V";
 export const VERTICAL = "00000000-0000-4000-8000-0000000000bb";
 const CONNECTOR_TYPES = [{ key: "netsapiens", name: "Documented phone system" }, { key: "examplepbx", name: "Example PBX" }];
 const SECRET_WORDS = ["key", "secret", "token", "password"];
@@ -89,8 +94,17 @@ const page = (rows: Rec[], type?: string) => ({
   data: type ? rows.map((r) => ({ type, attributes: r })) : rows,
   pagination: { has_more: false, next_cursor: null, total_count: rows.length },
 });
-const errorResponse = (status: number, code: string, message: string) =>
-  new Response(JSON.stringify({ error: { code, message, request_id: "req-fake" } }), { status, headers: { "content-type": "application/json" } });
+const errorResponse = (status: number, code: string, message: string, headers: Record<string, string> = {}) =>
+  new Response(JSON.stringify({ error: { code, message, request_id: "req-fake" } }), { status, headers: { "content-type": "application/json", ...headers } });
+
+/** Requests no API key may make, as the platform refuses them (403 API_KEY_NOT_ALLOWED). */
+function keyRefused(method: string, path: string, body: any): boolean {
+  if (path.startsWith("/auth/")) return true;
+  if (method === "GET" && (path === "/products" || path === "/connector-types")) return true;
+  if (/^\/resellers\/[^/]+\/companies\/mfa$/.test(path)) return true;
+  if (method === "PATCH" && /^\/companies\/[^/]+$/.test(path) && body && typeof body === "object" && "mfa_enforced" in body) return true;
+  return false;
+}
 const json = (status: number, body: unknown, headers: Record<string, string> = {}) =>
   new Response(status === 204 || body === undefined ? null : JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
 
@@ -334,12 +348,21 @@ export class FakeAPI {
    * A real Client wired to this fake. `role`: "admin" (an administrator login) or "user" (a person's own
    * login); default the role given to FakeAPI. `asUser` (with role "user"): the user id or email of a person
    * `seedCustomer` created; the client signs in as them, so the calls, alerts, tasks and Insights Hub it sees
-   * follow their license and teams. Clients for the same person share that login's sessions. Other options go to Client, for example `maskNumbers: false`.
+   * follow their license and teams. Clients for the same person share that login's sessions. `apiKey`: sign in
+   * with an API key instead (`FAKE_API_KEY`, or any key with a valid shape and checksum); the client acts as the
+   * fake's reseller admin, and the fake refuses what the platform refuses for a key (403 API_KEY_NOT_ALLOWED).
+   * Other options go to Client, for example `maskNumbers: false`.
    * Waits (retries, connector checks) do not sleep unless you pass `sleep`.
    */
   client(options: { role?: "admin" | "user"; asUser?: string } & Omit<IntelligenceClientOptions, "email" | "password" | "fetch"> = {}): Client {
     const { role, asUser, ...rest } = options as { role?: string; asUser?: string } & Record<string, unknown>;
     if ("fetch" in rest) throw new InvalidRequestError("FakeAPI.client() wires the fake as fetch: do not pass fetch");
+    if ((rest as { apiKey?: unknown }).apiKey !== undefined) {
+      if (asUser !== undefined || (role !== undefined && (ROLES[role] ?? role) !== "reseller_admin")) {
+        throw new InvalidRequestError("apiKey: a key client acts as the reseller admin; leave out role and asUser");
+      }
+      return new Client({ sleep: async () => {}, random: () => 0.5, ...rest, fetch: this.fetch } as IntelligenceClientOptions);
+    }
     if (role !== undefined && !(role in ROLES) && !Object.values(ROLES).includes(role)) {
       throw new InvalidRequestError('role: "admin" or "user"');
     }
@@ -352,7 +375,7 @@ export class FakeAPI {
       email = user.email;
     }
     this._logins.set(email, r);
-    return new Client({ sleep: async () => {}, random: () => 0.5, ...rest, email, password: "fake-password", fetch: this.fetch } as IntelligenceClientOptions);
+    return new Client({ sleep: async () => {}, random: () => 0.5, ...rest, email, password: "fake-password", fetch: this.fetch, quietDeprecations: true } as IntelligenceClientOptions);
   }
 
   /** Every write request so far as `[method, path]`, oldest first. */
@@ -604,6 +627,14 @@ export class FakeAPI {
     // a network failure on a renewal (other than "connect") comes after the platform used the token
     const afterByKind = path === "/auth/refresh" && failure?.network !== undefined;
     if (failure && !failure.after && !afterByKind) return this._failureResponse(rec, failure); // nothing happens on the server
+    const bearer = (headers.get("authorization") ?? "").replace(/^Bearer /, "");
+    const withKey = bearer.startsWith("icl_");
+    if (withKey) {
+      if (!isApiKey(bearer) || bearer === FAKE_REVOKED_API_KEY) {
+        return errorResponse(401, "API_KEY_INVALID", "The API key cannot be used.", { "www-authenticate": 'Bearer error="invalid_token"' });
+      }
+      if (keyRefused(method, path, body)) return errorResponse(403, "API_KEY_NOT_ALLOWED", "API keys cannot be used for this request.");
+    }
     if (path === "/auth/login") {
       const email = String(body?.email);
       return json(200, this._issue(this._logins.get(email) ?? this._role, email));
@@ -619,10 +650,14 @@ export class FakeAPI {
       return json(200, issued);
     }
     if (path === "/auth/logout") return json(204, undefined);
-    const token = (headers.get("authorization") ?? "").replace("Bearer ", "");
-    const who = this._access.get(token);
-    if (!who) return errorResponse(401, "UNAUTHORIZED", "The access token is not valid");
-    [this._requestRole, this._requestEmail] = who;
+    if (withKey) {
+      [this._requestRole, this._requestEmail] = ["reseller_admin", null];
+    } else {
+      const token = (headers.get("authorization") ?? "").replace("Bearer ", "");
+      const who = this._access.get(token);
+      if (!who) return errorResponse(401, "UNAUTHORIZED", "The access token is not valid");
+      [this._requestRole, this._requestEmail] = who;
+    }
     if (method !== "GET" && this._failAt) {
       const [left, status] = this._failAt;
       if (left === 0) {
