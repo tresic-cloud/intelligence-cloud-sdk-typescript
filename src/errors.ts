@@ -84,10 +84,19 @@ export function apiErrorText(status: number, code: string | null, requestId: str
 export class AuthError extends ApiError {}
 
 /**
- * 403 `API_KEY_NOT_ALLOWED`: the request is not available with an API key (sign-in, sign-in code and security
- * settings, key management). `message` names the operation as `<METHOD> <path template>`. Do it in the Admin UI.
+ * 403 `API_KEY_NOT_ALLOWED`: the request is not available with an API key (sign-in, the MFA settings, and a few
+ * catalogue reads). `operation` names it as `<METHOD> <path template>`, and so does `message`. The client
+ * throws it before sending only for requests no key will ever make (sign-in, MFA settings); otherwise it comes
+ * from the platform's answer. Do it in the Admin UI.
  */
-export class ApiKeyNotAllowedError extends ApiError {}
+export class ApiKeyNotAllowedError extends ApiError {
+  /** The refused request as `<METHOD> <path template>`, for example `PATCH /companies/{companyId}`. */
+  readonly operation: string;
+  constructor(status: number, code: string | null, message: string, extra: ApiErrorExtra & { operation?: string } = {}) {
+    super(status, code, message, extra);
+    this.operation = extra.operation ?? extra.operationId ?? "";
+  }
+}
 
 /**
  * The integration user has MFA on. No tokens were issued.

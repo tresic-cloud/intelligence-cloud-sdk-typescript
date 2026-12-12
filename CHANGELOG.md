@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.1 (unreleased)
+
+### What changed for callers
+
+The three SDKs now behave the same way with an API key.
+
+- **`ApiKeyNotAllowedError.operation`** names the refused request as `"<METHOD> <path template>"`, for example `"PATCH /companies/{companyId}"`, as in Python and PHP.
+- **Requests no key will ever make are refused before sending:** `getCompaniesMfaSummary` and `mfa_enforced` on `updateCompany` throw `ApiKeyNotAllowedError` with no request made. They used to be sent and refused by the platform. The product list and the connector types are still sent, so they work once the platform opens them to keys.
+- **`logout()` on a client with an API key throws `InvalidRequestError`.** It used to return without doing anything. A key is revoked in the app, not signed out.
+- Documentation: `ApiKeyNotAllowedError` and the README no longer list security settings among the requests no key may make. A key may read a company's security settings (`getCompanySecuritySettings`); changing them is not part of the published API.
+
 ## 0.4.0 (2026-12-12)
 
 ### What changed for callers
