@@ -3,6 +3,7 @@ import { OPERATIONS, type OperationId } from "./generated/spec.js";
 import type { OperationSpec } from "./spec-types.js";
 import {
   ApiError,
+  ApiKeyNotAllowedError,
   AuthError,
   ConflictError,
   EXTENSION_CONFLICT_MESSAGE,
@@ -20,9 +21,27 @@ import { pathArg } from "./util.js";
 import { checkBody } from "./bodycheck.js";
 import { project, projectKeepingUnknown, RECORDING_FIELDS } from "./projection.js";
 import { MemoryTokenStore, type TokenStore, type Tokens } from "./tokens.js";
+import { isApiKey } from "./apikey.js";
 
 export const DEFAULT_BASE_URL = "https://app.intelligence.cloud/api/v1";
-export const SDK_VERSION = "0.3.0";
+export const SDK_VERSION = "0.4.0";
+
+/** How a client signs in: with an API key, or with an email and password (deprecated). */
+export type AuthMethod = "api_key" | "password";
+
+export const PASSWORD_DEPRECATION =
+  "Signing in with an email and password is deprecated and will be retired on 31 March 2027. Use an API key: see https://docs.intelligence.cloud/sdk/moving-from-0-3";
+const NOT_A_KEY = "apiKey: this is not an Intelligence Cloud API key. Check that it was copied whole.";
+
+let passwordWarned = false;
+/** Emit the password sign-in deprecation warning, once per process. @internal */
+export function warnPasswordDeprecated(): void {
+  if (passwordWarned) return;
+  passwordWarned = true;
+  const p = (globalThis as { process?: { emitWarning?: (m: string, o: { type: string; code: string }) => void } }).process;
+  if (p && typeof p.emitWarning === "function") p.emitWarning(PASSWORD_DEPRECATION, { type: "DeprecationWarning", code: "IC_PASSWORD_SIGN_IN" });
+  else if (typeof console !== "undefined") console.warn(`DeprecationWarning: ${PASSWORD_DEPRECATION}`);
+}
 
 // ---------------------------------------------------------------- typing helpers
 type Camel<S extends string> = S extends `${infer A}_${infer B}` ? `${A}${Capitalize<Camel<B>>}` : S;
@@ -88,11 +107,17 @@ export interface Page<T, R = unknown> {
 export interface ClientOptions {
   /** Default `https://app.intelligence.cloud/api/v1`. */
   baseUrl?: string;
-  /** Integration user email. */
-  email: string;
-  /** Integration user password. */
-  password: string;
-  /** Where tokens live. Default: in memory, for this client only. */
+  /**
+   * An Intelligence Cloud API key (`icl_live_…`), sent on every request. It acts as the user it belongs to.
+   * Use either `apiKey` or `email` and `password`. With none of the three, the key is read from the
+   * environment variable `IC_API_KEY`.
+   */
+  apiKey?: string;
+  /** Integration user email. Deprecated: password sign-in is retired on 31 March 2027. Use `apiKey`. */
+  email?: string;
+  /** Integration user password. Deprecated: password sign-in is retired on 31 March 2027. Use `apiKey`. */
+  password?: string;
+  /** Where tokens live (password sign-in only; not used with an API key). Default: in memory, for this client only. */
   tokenStore?: TokenStore;
   /** Per-request timeout in seconds. Default 30. */
   timeout?: number;
@@ -110,7 +135,7 @@ export interface ClientOptions {
    * alerts, tasks, insights) are always reduced to the documented fields.
    */
   keepUnknownFields?: boolean;
-  /** Sent as `User-Agent`. Default `intelligence-cloud-sdk-typescript/0.3.0`. */
+  /** Sent as `User-Agent`. Default `intelligence-cloud-sdk-typescript/0.4.0`. */
   userAgent?: string;
   /** A `fetch` implementation. Default: the global `fetch` (Node 20+, Next.js). Keep certificate verification on in any client you pass. */
   fetch?: typeof fetch;
@@ -127,6 +152,8 @@ export interface ClientOptions {
   random?: () => number;
   /** @internal test hook */
   now?: () => number;
+  /** @internal the testing module's own clients: no deprecation warnings */
+  quietDeprecations?: boolean;
 }
 
 export interface CallOptions {
@@ -231,8 +258,13 @@ export function checkBaseUrl(baseUrl: string): string {
 /** Transport, authentication, retries, error mapping and projection. */
 export class Core {
   readonly baseUrl: string;
-  private readonly email: string;
-  private readonly password: string;
+  private declare readonly email: string;
+  private declare readonly password: string;
+  private declare readonly apiKey: string | null;
+  /** How this client signs in. */
+  readonly authMethod: AuthMethod;
+  /** @internal */
+  readonly quietDeprecations: boolean;
   private readonly store: TokenStore;
   private readonly timeoutMs: number;
   private readonly maxRetries: number;
@@ -251,12 +283,30 @@ export class Core {
   writes = 0;
 
   constructor(opts: ClientOptions) {
-    if (!opts || !opts.email || !opts.password) {
-      throw new TypeError("email and password are required (a dedicated integration user with MFA off).");
+    opts = opts ?? ({} as ClientOptions);
+    const given = (v: unknown) => v !== undefined && v !== null;
+    const hasPassword = given(opts.email) || given(opts.password);
+    let apiKey: unknown = opts.apiKey;
+    if (given(apiKey) && hasPassword) throw new InvalidRequestError("Use either apiKey or email and password, not both.");
+    if (!given(apiKey) && !hasPassword) {
+      const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.IC_API_KEY;
+      if (env !== undefined && env !== "") apiKey = env;
     }
+    if (given(apiKey)) {
+      if (!isApiKey(apiKey)) throw new InvalidRequestError(NOT_A_KEY);
+      if (opts.tokenStore) throw new InvalidRequestError("tokenStore is not used with an API key: the key is sent on every request.");
+    } else if (!opts.email || !opts.password) {
+      throw new InvalidRequestError("Give apiKey (or set IC_API_KEY), or email and password.");
+    }
+    this.authMethod = given(apiKey) ? "api_key" : "password";
+    this.quietDeprecations = opts.quietDeprecations === true;
+    // credentials are not enumerable: they never print with the client or serialise with it
+    const hidden = (name: string, value: unknown) => Object.defineProperty(this, name, { value, enumerable: false, writable: false });
+    hidden("apiKey", given(apiKey) ? (apiKey as string) : null);
+    hidden("email", opts.email ?? "");
+    hidden("password", opts.password ?? "");
+    if (this.authMethod === "password" && !this.quietDeprecations) warnPasswordDeprecated();
     this.baseUrl = checkBaseUrl(opts.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, "");
-    this.email = opts.email;
-    this.password = opts.password;
     this.store = opts.tokenStore ?? new MemoryTokenStore();
     const timeout = opts.timeout ?? 30;
     const deadline = opts.deadline ?? DEFAULT_DEADLINE_S;
@@ -338,6 +388,7 @@ export class Core {
 
   /** Ends ALL sessions of this user (web app too) and forgets the tokens. */
   async logout(): Promise<void> {
+    if (this.apiKey !== null) return; // an API key has no session
     const t = await this.store.get();
     if (t && t.accessToken) {
       const res = await this.send("POST", `${this.baseUrl}/auth/logout`, { auth: true, operationId: "logout", body: {}, budget: this.newBudget() });
@@ -557,7 +608,9 @@ export class Core {
       if (o.idempotencyKey) headers["Idempotency-Key"] = o.idempotencyKey;
       if (attempt > 0 && o.idempotencyKey) headers["Accept-Encoding"] = "identity";
       let token: string | null = null;
-      if (o.auth) {
+      if (o.auth && this.apiKey !== null) {
+        headers.Authorization = `Bearer ${this.apiKey}`;
+      } else if (o.auth) {
         token = await this.accessToken(o.budget);
         headers.Authorization = `Bearer ${token}`;
       }
@@ -582,7 +635,8 @@ export class Core {
         throw err;
       }
 
-      if (res.status === 401 && o.auth && !refreshed) {
+      // with an API key a 401 is final: no renewal, no retry
+      if (res.status === 401 && o.auth && !refreshed && this.apiKey === null) {
         refreshed = true;
         await this.renew(token, o.budget);
         continue;
@@ -668,6 +722,14 @@ export class Core {
       }
     }
     const extra = { requestId, operationId, serverMessage };
+    if (res.status === 403 && code === "API_KEY_NOT_ALLOWED") {
+      const op = (OPERATIONS as Record<string, OperationSpec | undefined>)[operationId];
+      const what = op ? `${op.method} ${op.path}` : operationId;
+      return new ApiKeyNotAllowedError(res.status, code, apiErrorText(res.status, code, requestId, `${what} is not available with an API key.`), extra);
+    }
+    if (res.status === 401 && this.apiKey !== null) {
+      return new AuthError(res.status, code ?? "API_KEY_INVALID", apiErrorText(res.status, code ?? "API_KEY_INVALID", requestId, "The API key cannot be used: it is not valid, has expired or was revoked. Ask for a new key."), extra);
+    }
     switch (true) {
       case res.status === 401:
         return new AuthError(res.status, code, message, extra);

@@ -1,8 +1,8 @@
 # Intelligence Cloud SDK for TypeScript
 
-`@intelligence-cloud/sdk` 0.3.0 (changes: `CHANGELOG.md`). The partner API for Node.js 20+ and Next.js server code (route handlers, server actions).
+`@intelligence-cloud/sdk` 0.4.0 (changes: `CHANGELOG.md`). The partner API for Node.js 20+ and Next.js server code (route handlers, server actions).
 
-- **Customers** (administrator login): the account layer, `client.accounts`, creates and maintains a customer on Base User and Base Manager licenses, beside one method per API operation (companies, locations, users, products, connectors, First Alert rules, Insights Hub).
+- **Customers** (a reseller admin API key): the account layer, `client.accounts`, creates and maintains a customer on Base User and Base Manager licenses, beside one method per API operation (companies, locations, users, products, connectors, First Alert rules, Insights Hub).
 - **Conversations** (a user's own login): the conversation layer, `client.conversations`, gives a signed-in person their own calls, tasks and alerts; `client.intelligence` reads calls, transcripts, recording links, alerts, tasks and insights; and the After Call and First Alert webhooks.
 
 Zero runtime dependencies (uses the global `fetch`). ESM and CommonJS builds with full types.
@@ -17,11 +17,11 @@ npm install @intelligence-cloud/sdk
 
 The package holds only the compiled SDK and pulls in no dependencies.
 
-Alternative, from the source download: it includes a packed build, `intelligence-cloud-sdk-0.3.0.tgz`.
+Alternative, from the source download: it includes a packed build, `intelligence-cloud-sdk-0.4.0.tgz`.
 
 ```bash
 unzip typescript.zip -d vendor-src          # creates vendor-src/typescript
-npm install ./vendor-src/typescript/intelligence-cloud-sdk-0.3.0.tgz    # from your project
+npm install ./vendor-src/typescript/intelligence-cloud-sdk-0.4.0.tgz    # from your project
 ```
 
 ```ts
@@ -35,14 +35,28 @@ To rebuild from source: `npm install && npm run build && npm pack` in the SDK fo
 
 ## Credentials
 
-Today every integration signs in with the email and password of a **dedicated integration user**. Turn MFA off for that user's company (`mfa_enforced: false`). **API keys arrive in December 2026.**
+Customer and user management signs in with an **API key**. To get a key, email support@tresic.cloud.
+
+```ts
+const admin = new Client({ apiKey: process.env.IC_API_KEY! });
+const same = new Client();   // with no credentials, the key is read from IC_API_KEY
+```
+
+- The key is sent as `Authorization: Bearer <key>` on every request. There is no sign-in call, no token and no renewal.
+- A key acts as the user it belongs to, with that user's permissions. The account helpers need a full-access reseller admin key. A key stops working when it expires, when it is revoked, or when its user is deactivated.
+- The SDK checks the key's shape and checksum before sending anything; a key that fails (a pasted newline, a missing character) throws `InvalidRequestError`, which never contains the key.
+- A request with a key that cannot be used throws `AuthError` with `code: "API_KEY_INVALID"`. It is final: the SDK does not retry it. Ask for a new key.
+- Some requests are not available with an API key: sign-in, sign-in codes (MFA) and security settings, the product list, the connector types and the companies' MFA summary. They throw `ApiKeyNotAllowedError`, whose message names the operation. `CustomerSpec.mfaOff` throws it before anything is sent.
+- Keep the key in a secrets manager. Never put it in source code, a repository, a ticket, chat or email. The SDK removes keys from every error message it produces. `client.authMethod` says how a client signs in; the key itself is never exposed.
+
+**Email and password sign-in is deprecated** and will be retired on 31 March 2027. It still works in 0.4.0, and the client emits one `DeprecationWarning` (`IC_PASSWORD_SIGN_IN`) per process. Conversation reads (`client.conversations`, `client.intelligence`) still sign in with a frontline user's email and password until API keys for conversation data are available. Use either `apiKey` or `email` and `password`, never both.
 
 Use one client per credential:
 
-| Client | Login | For |
+| Client | Credential | For |
 |---|---|---|
-| Admin (`IC_ADMIN_EMAIL`, `IC_ADMIN_PASSWORD` in the examples) | a reseller admin login (`reseller_admin`) | `client.accounts`, `client.companies`, `client.users`, … |
-| Data (`IC_USER_EMAIL`, `IC_USER_PASSWORD` in the examples) | a frontline login (`frontline_user`), a person's own or an integration user mapped to the lines you need | `client.conversations` and `client.intelligence` (calls, alerts, tasks, insights) |
+| Admin (`IC_API_KEY` in the examples) | a full-access reseller admin API key | `client.accounts`, `client.companies`, `client.users`, … |
+| Data (`IC_USER_EMAIL`, `IC_USER_PASSWORD` in the examples) | a frontline login (`frontline_user`), a person's own or an integration user mapped to the lines you need; email and password, deprecated | `client.conversations` and `client.intelligence` (calls, alerts, tasks, insights) |
 
 Admin logins get empty lists from the conversation-data endpoints by design. The intelligence helpers check the role once and throw `FrontlineRequiredError` instead of returning nothing; `client.conversations` throws `WrongLoginError`, and `client.accounts` throws it for a user login.
 
@@ -70,13 +84,13 @@ Two options are **test hooks**: `sleep` (default a `setTimeout` wait, in millise
 
 `keepUnknownFields: true` passes on response fields the reference doesn't list yet, so you can use a new field before you update the SDK. It applies to the customer-lifecycle (admin) reads: `/me`, sign-in and every conversation-data read (calls, transcripts, alerts, tasks, insights) always keep only the documented fields, and the one-time sign-in link is never passed on.
 
-### How the client signs in
+### How the client signs in with an email and password (deprecated)
 
 - It signs in on the first call and keeps the access and refresh tokens in its token store.
 - It renews the access token before it expires and once after a 401. Refresh tokens are **single use**: the SDK marks the old one spent before sending it and stores the new pair before using it. Renewals are serialised, so concurrent calls share one refresh.
 - Sign-in is rate limited (5 a minute). On a 429 at sign-in the client waits `Retry-After` once, but only when it fits in `loginRateLimitWait` (60 seconds): a longer one throws `RateLimitError` at once with `retryAfter`. Set `loginRateLimitWait` to 0 inside a web request to fail at once. Sign-in is also retried after a failure that never left or a 5xx, but not after a timeout or reset once the request was sent (see "Retries").
 - A refresh token is sent again **only** after a 429 or a failure where the request provably never left this machine. After a 5xx, a failure after the request left, or an unreadable answer the client signs in instead: sending a used refresh token ends every session of the login. See "Retries" for which failures count as "never left".
-- An integration user with MFA on gets `MfaRequiredError`: "Integration users need MFA off for their company. API keys arrive in December 2026."
+- An integration user with MFA on gets `MfaRequiredError`: "Integration users need MFA off for their company, or use an API key."
 - A sign-in with an expired password throws `PasswordExpiredError`: a person must set a new password for the integration user in the app; then update your secret store.
 
 ### Several workers or serverless
@@ -276,7 +290,7 @@ A customer is one company with one or more **teams** (each a location in the API
 ```ts
 import { Client, ConnectorSpec } from "@intelligence-cloud/sdk";
 
-const admin = new Client({ email: process.env.IC_ADMIN_EMAIL!, password: process.env.IC_ADMIN_PASSWORD! });
+const admin = new Client({ apiKey: process.env.IC_API_KEY! });
 const phoneSystem = ConnectorSpec.netsapiens("https://pbx.example.com/ns-api/v2", "riverbend.example.com", phoneSystemKey);
 
 const customer = await admin.accounts.createCustomer({
@@ -467,9 +481,10 @@ The error tree is the same in every SDK language:
 ```
 IntelligenceCloudError
 ├─ ApiError (status, code, serverMessage, requestId, operationId)
-│   ├─ AuthError (401: sign-in failed, or the token could not be renewed)
+│   ├─ AuthError (401: the API key cannot be used, code API_KEY_INVALID; or sign-in failed, or the token could not be renewed)
 │   │   ├─ MfaRequiredError (the integration user's company has MFA on)
 │   │   └─ PasswordExpiredError
+│   ├─ ApiKeyNotAllowedError (403 API_KEY_NOT_ALLOWED: not available with an API key; the message names the operation)
 │   ├─ NotFoundError (404: not found, or outside what this login can see)
 │   ├─ ConflictError (409: duplicate, already active or inactive, extension held elsewhere; .extensions)
 │   ├─ ValidationError (400, 422)
@@ -554,7 +569,7 @@ export async function testResumesAfterAStop() {
 | `FakeAPI` | Does |
 |---|---|
 | `new FakeAPI({ connectorOutcome = "active", role = "admin", strict = true })` | A new, empty fake |
-| `client({ role?, asUser?, ...clientOptions })` | A real `Client` (role "admin" or "user"); waits do not sleep unless you pass `sleep`. `fetch` is refused. `asUser` (role "user"): the id or email of a seeded person, so their calls, alerts, tasks and Insights Hub access follow their license and teams; clients for the same person share that login's sessions |
+| `client({ role?, asUser?, apiKey?, ...clientOptions })` | A real `Client` (role "admin" or "user"); waits do not sleep unless you pass `sleep`. `fetch` is refused. `apiKey`: a client that signs in with an API key (`FAKE_API_KEY`, or any key with a valid shape and checksum) and acts as the reseller admin; the fake refuses what the platform refuses for a key (`ApiKeyNotAllowedError`), and `FAKE_REVOKED_API_KEY` answers 401 `API_KEY_INVALID`. Clients the fake builds with an email and password emit no deprecation warning. `asUser` (role "user"): the id or email of a seeded person, so their calls, alerts, tasks and Insights Hub access follow their license and teams; clients for the same person share that login's sessions |
 | `await seedCustomer({ teams = 1, people = true })` | Riverbend Auto Group through the account layer: teams, Management, two Base Users per team, one manager. Returns `SeededCustomer` (`customer`, `companyId`, `baseUsers`, `managers`, `people`: `SeededPerson` with `userId`, `email`, `license`, `teams`, `lines`) |
 | `seedCalls(n = 3, { locationId, day, alerts = true, tasks = true, recording = false, topics = false })` | Fictional calls with details, tasks and alerts (555-01xx numbers), each reaching a seeded Base User's line in turn. `recording: true` adds a recording link (example.com, expires in two hours); `topics: true` fills topic volumes and rising topics. Returns the call ids, newest first |
 | `connectorOutcome` | `"active"`, `"connected"`, `"error"` or `"stuck"` (never settles) for connection attempts made after it is set (a connector created or restarted later); it does not change connectors already waiting |
@@ -567,6 +582,15 @@ export async function testResumesAfterAStop() {
 That table is the whole supported surface; anything else on `FakeAPI` starts with an underscore (or is the client's wiring) and may change.
 
 **Strict mode** (`strict: true`) answers with the API's error shape when a request is not what the published spec defines: an unknown path or method (404); an unknown query parameter, or a query value of the wrong type (whole number, true/false), outside its enum or range, or not in its format (uuid, date-time) (400); a body missing a required top-level field, carrying a top-level field the spec does not define, or with a top-level value of the wrong JSON type, outside its enum or not in its format, including each item of a top-level list (422). Formats are the ones the spec names: a whole number is `-?(0|[1-9][0-9]*)`, a date is `YYYY-MM-DD` and a real calendar day, a date-time has seconds, a `T` and `Z` or `±HH:MM` and a real calendar time, a uuid is all lower case or all upper case with hyphens. The spec lists only `netsapiens` as a connector type, so strict mode refuses any other (`strict: false` lets one through). It does **not** check nested objects, rules that join several fields, or how the platform searches and sorts, and it can only refuse what the spec states. Code that passes against it still needs one run against a test company before release.
+
+## Upgrading from 0.3
+
+- Sign in with an API key: `new Client({ apiKey: process.env.IC_API_KEY! })`, or `new Client()` to read `IC_API_KEY`. Delete the stored password, and stop passing a `tokenStore` (it is refused with a key). Ask for the password login to be deactivated.
+- Email and password sign-in still works and emits a `DeprecationWarning` once per process. It is retired on 31 March 2027 and removed in the release after that.
+- `CustomerSpec.mfaOff` is deprecated. With a key it throws `ApiKeyNotAllowedError` before anything is sent; leave it out.
+- New error: `ApiKeyNotAllowedError` (403 `API_KEY_NOT_ALLOWED`). With a key, a 401 is `AuthError` with `code: "API_KEY_INVALID"` and is never retried.
+- `client.products.listProducts()`, `client.connectors.listConnectorTypes()` and `client.companies.getCompaniesMfaSummary()` are not available with an API key.
+- Testing: `api.client({ apiKey: FAKE_API_KEY })`.
 
 ## Upgrading from 0.2
 
@@ -666,11 +690,11 @@ The examples are in the source download and the source repository, not in the np
 | `examples/nextjs` | An After Call and a First Alert receiver (parse, check, upsert, remember, respond) and a calls page | user (worker) |
 | `examples/after-call-sample.json` | A sample After Call event for local tests | none |
 
-Administrator examples read `IC_ADMIN_EMAIL` and `IC_ADMIN_PASSWORD`; the others read `IC_USER_EMAIL` and `IC_USER_PASSWORD`.
+Administrator examples read `IC_API_KEY`; the others read `IC_USER_EMAIL` and `IC_USER_PASSWORD`.
 
 ## Secrets
 
-Never log access or refresh tokens, passwords, phone-system keys, webhook URLs or recording links. The SDK logs nothing and never returns the one-time sign-in link the API can include when a user is created. A connector's key is sent once and never kept: it is hidden from `JSON.stringify`, `console.log` and `String()` on `ConnectorSpec`, and it is not in any error message. A `RecordingLink` hides its URL the same way.
+Never log API keys, access or refresh tokens, passwords, phone-system keys, webhook URLs or recording links. The SDK removes Intelligence Cloud API keys (`icl_…`) from every error message it produces, and the key is not printed with the client. The SDK logs nothing and never returns the one-time sign-in link the API can include when a user is created. A connector's key is sent once and never kept: it is hidden from `JSON.stringify`, `console.log` and `String()` on `ConnectorSpec`, and it is not in any error message. A `RecordingLink` hides its URL the same way.
 
 ## Build from source
 
@@ -680,6 +704,6 @@ npm run typecheck && npm run build
 
 ## Support
 
-Partner support: your Tresic contact. Security reports: security@tresic.cloud.
+Support: support@tresic.cloud. Security reports: security@tresic.cloud.
 
 Intelligence Cloud SDK Licence. Copyright (c) 2026 Creo Solutions, Inc. d/b/a Tresic. Partners, their customers and contractors working for either may use, copy, modify and distribute the SDK solely to access Intelligence Cloud. Use of the API is governed by the Intelligence Cloud API and SDK Terms (https://docs.intelligence.cloud/terms/api) and your agreement with Tresic or your provider. Provided as is. See `LICENSE`.

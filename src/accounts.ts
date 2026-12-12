@@ -22,6 +22,7 @@ import { RUNNING } from "./client.js";
 import {
   AccountError,
   ApiError,
+  ApiKeyNotAllowedError,
   ConflictError,
   ConnectorError,
   ConnectorTimeoutError,
@@ -33,6 +34,16 @@ import {
   WrongLoginError,
 } from "./errors.js";
 import { makeConnectors } from "./generated/resources.js";
+
+let mfaOffWarned = false;
+function warnMfaOffDeprecated(quiet: boolean): void {
+  if (quiet || mfaOffWarned) return;
+  mfaOffWarned = true;
+  const text = "mfaOff is deprecated and will be removed with password sign-in.";
+  const p = (globalThis as { process?: { emitWarning?: (m: string, o: { type: string; code: string }) => void } }).process;
+  if (p && typeof p.emitWarning === "function") p.emitWarning(text, { type: "DeprecationWarning", code: "IC_MFA_OFF" });
+  else if (typeof console !== "undefined") console.warn(`DeprecationWarning: ${text}`);
+}
 import { ConnectorSpec, isConnectorSpec, isSecretName, plainConfig } from "./secrets.js";
 import { isUuid, mergeMappings, pathArg } from "./util.js";
 
@@ -138,7 +149,11 @@ export interface CustomerSpec {
    * when its primary contact email is `admin.email`; otherwise ConflictError is thrown.
    */
   companyId?: string | null;
-  /** True for a company whose users include an integration user. */
+  /**
+   * True for a company whose users include an integration user that signs in with a password.
+   * Deprecated, and removed with password sign-in: switching sign-in codes off is not available with an
+   * API key (ApiKeyNotAllowedError, before anything is sent).
+   */
   mfaOff?: boolean;
   ssoDomain?: string | null;
   /** Reactivate a company or location found inactive. */
@@ -822,6 +837,12 @@ export class Accounts {
     checkConnectorLocal(spec.connector);
     for (const f of ["resellerId", "companyCode", "companyId", "ssoDomain"] as const) str(spec[f], f, false);
     bool(spec.mfaOff, "mfaOff");
+    if (spec.mfaOff) {
+      if (c.core.authMethod === "api_key") {
+        throw new ApiKeyNotAllowedError(403, "API_KEY_NOT_ALLOWED", "Switching sign-in codes off is not available with an API key.", { operationId: "updateCompany" });
+      }
+      warnMfaOffDeprecated(c.core.quietDeprecations);
+    }
     bool(spec.reactivate, "reactivate");
     const mgmtName = spec.companyName + MANAGEMENT_SUFFIX;
     if (spec.team.name === mgmtName) throw new InvalidRequestError(`"${mgmtName}" is the Management location; name the team differently`);

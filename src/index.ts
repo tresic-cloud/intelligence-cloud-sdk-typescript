@@ -26,11 +26,12 @@ export type {
 } from "./intelligence.js";
 export { RecordingLink } from "./intelligence.js";
 export { DEFAULT_BASE_URL, SDK_VERSION, MAX_RETRY_AFTER_MS } from "./core.js";
-export type { ClientOptions, QueryOf, BodyOf, ResponseOf, ItemOf, Page } from "./core.js";
+export type { ClientOptions, AuthMethod, QueryOf, BodyOf, ResponseOf, ItemOf, Page } from "./core.js";
 export {
   IntelligenceCloudError,
   ApiError,
   AuthError,
+  ApiKeyNotAllowedError,
   MfaRequiredError,
   PasswordExpiredError,
   NotFoundError,

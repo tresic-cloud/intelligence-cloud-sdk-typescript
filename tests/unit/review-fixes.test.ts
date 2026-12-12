@@ -676,7 +676,7 @@ describe("names", () => {
     expect(c.accounts).toBeDefined();
     expect(c.conversations).toBeDefined();
     expect(c.searchCalls).toBeTypeOf("function"); // read shortcuts stay
-    expect(mod.SDK_VERSION).toBe("0.3.0");
+    expect(mod.SDK_VERSION).toBe("0.4.0");
   });
 });
 

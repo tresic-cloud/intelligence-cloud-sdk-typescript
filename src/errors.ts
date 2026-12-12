@@ -1,3 +1,5 @@
+import { redactKeys } from "./apikey.js";
+
 const brandOf = (name: string): symbol => Symbol.for(`intelligence-cloud.error.${name}`);
 
 /**
@@ -16,8 +18,18 @@ export class IntelligenceCloudError extends Error {
   }
 
   constructor(message: string, options?: { cause?: unknown }) {
-    super(message, options);
+    super(redactKeys(message), options);
     this.name = new.target.name;
+    // API keys never appear in an error's text, also when a subclass sets `message` later
+    let text = this.message;
+    Object.defineProperty(this, "message", {
+      get: () => text,
+      set: (v: string) => {
+        text = redactKeys(String(v));
+      },
+      enumerable: false,
+      configurable: true,
+    });
   }
 }
 
@@ -52,7 +64,7 @@ export class ApiError extends IntelligenceCloudError {
     this.code = code;
     this.requestId = extra.requestId ?? null;
     this.operationId = extra.operationId ?? null;
-    this.serverMessage = extra.serverMessage ?? null;
+    this.serverMessage = extra.serverMessage == null ? null : redactKeys(extra.serverMessage);
   }
 }
 
@@ -64,8 +76,18 @@ export function apiErrorText(status: number, code: string | null, requestId: str
   return text;
 }
 
-/** 401: token missing, invalid or expired, or the sign-in was refused. */
+/**
+ * 401: the API key is not valid (expired, revoked, or its user deactivated: code `API_KEY_INVALID`), or the
+ * token is missing, invalid or expired, or the sign-in was refused. With an API key a 401 is final: the SDK
+ * does not retry it. Ask for a new key.
+ */
 export class AuthError extends ApiError {}
+
+/**
+ * 403 `API_KEY_NOT_ALLOWED`: the request is not available with an API key (sign-in, sign-in code and security
+ * settings, key management). `message` names the operation as `<METHOD> <path template>`. Do it in the Admin UI.
+ */
+export class ApiKeyNotAllowedError extends ApiError {}
 
 /**
  * The integration user has MFA on. No tokens were issued.
@@ -73,7 +95,7 @@ export class AuthError extends ApiError {}
  */
 export class MfaRequiredError extends AuthError {
   constructor() {
-    super(200, "mfa_required", "Integration users need MFA off for their company. API keys arrive in December 2026.");
+    super(200, "mfa_required", "Integration users need MFA off for their company, or use an API key.");
   }
 }
 
@@ -274,7 +296,7 @@ export const EXTENSION_CONFLICT_MESSAGE = "Extension is already monitored at ano
 
 // brand every error class (the prototype chain carries the parents' brands)
 for (const cls of [
-  IntelligenceCloudError, ApiError, AuthError, MfaRequiredError, PasswordExpiredError, NotFoundError, ConflictError,
+  IntelligenceCloudError, ApiError, AuthError, ApiKeyNotAllowedError, MfaRequiredError, PasswordExpiredError, NotFoundError, ConflictError,
   ValidationError, RateLimitError, NetworkError, InvalidRequestError, ConnectorError, ConnectorTimeoutError,
   AccountError, WrongLoginError, FrontlineRequiredError, ExtensionMappingError, WebhookPayloadError, PayloadTooLargeError,
 ]) {

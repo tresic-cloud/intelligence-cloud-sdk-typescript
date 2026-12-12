@@ -1,0 +1,279 @@
+// API key sign-in (0.4.0): the shape and checksum check, the header, a final 401, the 403 refusal, redaction,
+// the password deprecation warning, mfaOff and the fake.
+import { readFileSync } from "node:fs";
+import { inspect } from "node:util";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  ApiError,
+  ApiKeyNotAllowedError,
+  AuthError,
+  Client,
+  IntelligenceCloudError,
+  InvalidRequestError,
+  NotFoundError,
+} from "../../src/index.js";
+import { apiKeyChecksum, isApiKey, redactKeys } from "../../src/apikey.js";
+import { FAKE_API_KEY, FAKE_REVOKED_API_KEY, FakeAPI } from "../../src/testing/index.js";
+import { jsonResponse, type Seen } from "./mock-fetch.js";
+import { person, spec } from "./support.js";
+
+const vectors = JSON.parse(readFileSync(new URL("./fixtures/api_key_vectors.json", import.meta.url), "utf8")) as {
+  valid: string[];
+  invalid: { name: string; key: string }[];
+};
+const KEY = vectors.valid[0]!;
+
+function keyClient(handler: (r: Seen) => Response | Promise<Response>, options: Record<string, unknown> = {}) {
+  const requests: Seen[] = [];
+  const fetchFn = async (input: RequestInfo | URL, init: RequestInit = {}) => {
+    const url = new URL(String(input));
+    const headers: Record<string, string> = {};
+    for (const [k, v] of Object.entries((init.headers ?? {}) as Record<string, string>)) headers[k.toLowerCase()] = v;
+    const seen: Seen = { method: init.method ?? "GET", path: url.pathname.replace(/^\/api\/v1/, ""), headers, body: init.body ? JSON.parse(String(init.body)) : undefined };
+    requests.push(seen);
+    return handler(seen);
+  };
+  const client = new Client({ apiKey: KEY, fetch: fetchFn as typeof fetch, sleep: async () => {}, random: () => 0.5, ...options } as never);
+  return { client, requests };
+}
+
+const me = () => jsonResponse(200, { data: { id: "u1", role: "reseller_admin", reseller_id: "r1", user_type: "reseller_user" } });
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
+
+describe("the key check (shared vectors)", () => {
+  it.each(vectors.valid)("accepts %s", (key) => {
+    expect(isApiKey(key)).toBe(true);
+    expect(() => new Client({ apiKey: key, fetch: (async () => me()) as typeof fetch })).not.toThrow();
+  });
+
+  it.each(vectors.invalid.map((v) => [v.name, v.key] as const))("refuses %s before any request, without echoing the value", (_name, key) => {
+    let sent = 0;
+    const f = (async () => {
+      sent++;
+      return me();
+    }) as typeof fetch;
+    expect(isApiKey(key)).toBe(false);
+    let err: unknown;
+    try {
+      new Client({ apiKey: key, fetch: f });
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(InvalidRequestError);
+    expect((err as Error).message).toBe("apiKey: this is not an Intelligence Cloud API key. Check that it was copied whole.");
+    if (key.length > 8) expect((err as Error).message).not.toContain(key.trim().slice(4, 30));
+    expect(sent).toBe(0);
+  });
+
+  it("the checksum is CRC-32 in base62, padded to 6", () => {
+    const parts = KEY.split("_");
+    expect(apiKeyChecksum(parts.slice(0, 4).join("_"))).toBe(parts[4]);
+  });
+});
+
+describe("credentials", () => {
+  it("apiKey with email or password is refused", () => {
+    expect(() => new Client({ apiKey: KEY, email: "a@example.com", password: "pw" })).toThrow("Use either apiKey or email and password, not both.");
+    expect(() => new Client({ apiKey: KEY, email: "a@example.com" })).toThrow(InvalidRequestError);
+  });
+
+  it("apiKey with a token store is refused", async () => {
+    const { MemoryTokenStore } = await import("../../src/index.js");
+    expect(() => new Client({ apiKey: KEY, tokenStore: new MemoryTokenStore() })).toThrow(/tokenStore is not used with an API key/);
+  });
+
+  it("reads IC_API_KEY when no credentials are given; explicit arguments win", async () => {
+    vi.stubEnv("IC_API_KEY", KEY);
+    const seen: string[] = [];
+    const f = (async (_u: unknown, init: RequestInit = {}) => {
+      seen.push((init.headers as Record<string, string>).Authorization!);
+      return me();
+    }) as typeof fetch;
+    const c = new Client({ fetch: f });
+    expect(c.authMethod).toBe("api_key");
+    await c.account.getMe();
+    expect(seen).toEqual([`Bearer ${KEY}`]);
+    const p = new Client({ email: "a@example.com", password: "pw", fetch: f, quietDeprecations: true } as never);
+    expect(p.authMethod).toBe("password");
+  });
+
+  it("a bad IC_API_KEY is refused like a bad argument", () => {
+    vi.stubEnv("IC_API_KEY", "icl_live_nope");
+    expect(() => new Client()).toThrow(InvalidRequestError);
+  });
+
+  it("no credentials at all is refused", () => {
+    vi.stubEnv("IC_API_KEY", "");
+    expect(() => new Client()).toThrow(/Give apiKey/);
+  });
+
+  it("the key is never printed with the client", () => {
+    const { client } = keyClient(() => me());
+    expect(inspect(client, { depth: 6 })).not.toContain(KEY.split("_")[3]!);
+    expect(JSON.stringify(client.core)).not.toContain(KEY.split("_")[3]!);
+  });
+});
+
+describe("requests with a key", () => {
+  it("sends the key on every request and never signs in", async () => {
+    const { client, requests } = keyClient((r) => (r.path === "/me" ? me() : jsonResponse(200, { data: [], pagination: { has_more: false } })));
+    await client.account.getMe();
+    await client.companies.listCompanies("r1");
+    expect(requests.map((r) => r.path)).toEqual(["/me", "/resellers/r1/companies"]);
+    expect(requests.every((r) => r.headers.authorization === `Bearer ${KEY}`)).toBe(true);
+    expect(requests.some((r) => r.path.startsWith("/auth/"))).toBe(false);
+  });
+
+  it("a 401 is final: AuthError API_KEY_INVALID, one request, no sign-in", async () => {
+    const { client, requests } = keyClient(() =>
+      jsonResponse(401, { error: { code: "API_KEY_INVALID", message: "The API key cannot be used." } }, { "www-authenticate": 'Bearer error="invalid_token"' }),
+    );
+    const err = await client.account.getMe().catch((e) => e);
+    expect(err).toBeInstanceOf(AuthError);
+    expect(err.code).toBe("API_KEY_INVALID");
+    expect(err.message).toContain("Ask for a new key");
+    expect(requests).toHaveLength(1);
+  });
+
+  it("403 API_KEY_NOT_ALLOWED is ApiKeyNotAllowedError naming the operation by its path template", async () => {
+    const { client } = keyClient(() => jsonResponse(403, { error: { code: "API_KEY_NOT_ALLOWED", message: "API keys cannot be used for this request.", request_id: "req-1" } }));
+    const err = await client.companies.updateCompany("0193b6d0-0000-7a3b-8c4d-00000000abcd", { mfa_enforced: false } as never).catch((e) => e);
+    expect(err).toBeInstanceOf(ApiKeyNotAllowedError);
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err.status).toBe(403);
+    expect(err.message).toBe("HTTP 403 API_KEY_NOT_ALLOWED: PATCH /companies/{companyId} is not available with an API key. (request_id req-1)");
+    expect(err.message).not.toContain("abcd");
+  });
+
+  it("another 403 stays an ApiError", async () => {
+    const { client } = keyClient(() => jsonResponse(403, { error: { code: "FORBIDDEN", message: "no" } }));
+    const err = await client.account.getMe().catch((e) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err).not.toBeInstanceOf(ApiKeyNotAllowedError);
+  });
+
+  it("a 503 is retried as before", async () => {
+    let n = 0;
+    const { client, requests } = keyClient(() => (++n < 3 ? jsonResponse(503, { error: { code: "SERVICE_UNAVAILABLE", message: "x" } }) : me()));
+    await client.account.getMe();
+    expect(requests).toHaveLength(3);
+  });
+
+  it("logout does nothing with a key", async () => {
+    const { client, requests } = keyClient(() => me());
+    await client.logout();
+    expect(requests).toHaveLength(0);
+  });
+});
+
+describe("redaction", () => {
+  it("replaces keys in any text", () => {
+    const [, env, lookup] = KEY.split("_");
+    expect(redactKeys(`key ${KEY} end`)).toBe(`key icl_${env}_${lookup}_[REDACTED] end`);
+    expect(redactKeys("bad icl_live_short_x")).toBe("bad icl_[REDACTED]");
+    expect(redactKeys("no keys here")).toBe("no keys here");
+  });
+
+  it("error messages, later messages, server text and nested errors never hold a key", () => {
+    const secret = KEY.split("_")[3]!;
+    const e = new InvalidRequestError(`value ${KEY}`);
+    expect(e.message).not.toContain(secret);
+    expect(String(e.stack)).not.toContain(secret);
+    e.message = `again ${KEY}`;
+    expect(e.message).not.toContain(secret);
+    const a = new ApiError(400, "X", "m", { serverMessage: `echo ${KEY}` });
+    expect(a.serverMessage).not.toContain(secret);
+    const outer = new IntelligenceCloudError(`wrapped: ${new NotFoundError(404, null, `id ${KEY}`).message}`);
+    expect(outer.message).not.toContain(secret);
+    expect(inspect(outer)).not.toContain(secret);
+  });
+
+  it("the Authorization header never appears in an error", async () => {
+    const { client } = keyClient(() => jsonResponse(500, { error: { code: "INTERNAL", message: "x" } }), { maxRetries: 0 });
+    const err = await client.account.getMe().catch((e) => e);
+    expect(inspect(err, { depth: 8 })).not.toContain(KEY.split("_")[3]!);
+  });
+});
+
+describe("password sign-in is deprecated", () => {
+  it("warns once per process", async () => {
+    vi.resetModules();
+    const fresh = await import("../../src/index.js");
+    const spy = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
+    const f = (async () => me()) as typeof fetch;
+    new fresh.Client({ email: "a@example.com", password: "pw", fetch: f });
+    new fresh.Client({ email: "b@example.com", password: "pw", fetch: f });
+    new fresh.Client({ apiKey: KEY, fetch: f });
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(String(spy.mock.calls[0]![0])).toBe(
+      "Signing in with an email and password is deprecated and will be retired on 31 March 2027. Use an API key: see https://docs.intelligence.cloud/sdk/moving-from-0-3",
+    );
+    expect(spy.mock.calls[0]![1]).toEqual({ type: "DeprecationWarning", code: "IC_PASSWORD_SIGN_IN" });
+  });
+});
+
+describe("mfaOff", () => {
+  it("with a key: ApiKeyNotAllowedError before anything is sent", async () => {
+    const api = new FakeAPI();
+    const c = api.client({ apiKey: FAKE_API_KEY });
+    const err = await c.accounts.createCustomer(spec({ mfaOff: true })).catch((e) => e);
+    expect(err).toBeInstanceOf(ApiKeyNotAllowedError);
+    expect(err.message).toBe("Switching sign-in codes off is not available with an API key.");
+    expect(api.requests).toHaveLength(0);
+  });
+
+  it("with a password: works, and warns once", async () => {
+    vi.resetModules();
+    const fresh = await import("../../src/testing/index.js");
+    const spy = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
+    const api = new fresh.FakeAPI();
+    // a client built outside the testing module's helpers, so the warning is not silenced
+    const c = new (await import("../../src/index.js")).Client({ email: "admin.9@example.com", password: "pw", fetch: api.fetch, sleep: async () => {} });
+    const cust = await c.accounts.createCustomer(spec({ mfaOff: true }));
+    expect(cust.companyId).toBeTruthy();
+    expect(spy.mock.calls.map((x) => (x[1] as { code: string }).code)).toContain("IC_MFA_OFF");
+  });
+});
+
+describe("the fake and keys", () => {
+  it("a key client is the reseller admin and runs the account helpers", async () => {
+    const api = new FakeAPI();
+    const c = api.client({ apiKey: FAKE_API_KEY });
+    expect(c.authMethod).toBe("api_key");
+    const cust = await c.accounts.createCustomer(spec({ mfaOff: false }));
+    const m = await c.accounts.addBaseUser(cust, person(1), { team: cust.teams[0]!, line: "2101" });
+    expect(m.userId).toBeTruthy();
+    expect(api.authLog).toEqual([]);
+  });
+
+  it("refuses what the platform refuses for a key", async () => {
+    const api = new FakeAPI();
+    const c = api.client({ apiKey: FAKE_API_KEY });
+    const s = await api.seedCustomer({ people: false });
+    for (const call of [
+      () => c.products.listProducts(),
+      () => c.connectors.listConnectorTypes(),
+      () => c.companies.getCompaniesMfaSummary("00000000-0000-4000-8000-0000000000aa"),
+      () => c.companies.updateCompany(s.companyId, { mfa_enforced: false } as never),
+    ]) {
+      await expect(call()).rejects.toBeInstanceOf(ApiKeyNotAllowedError);
+    }
+    await expect(c.companies.updateCompany(s.companyId, { company_name: "Riverbend Auto" } as never)).resolves.toBeTruthy();
+  });
+
+  it("FAKE_REVOKED_API_KEY answers 401 API_KEY_INVALID", async () => {
+    const api = new FakeAPI();
+    const err = await api.client({ apiKey: FAKE_REVOKED_API_KEY }).account.getMe().catch((e) => e);
+    expect(err).toBeInstanceOf(AuthError);
+    expect(err.code).toBe("API_KEY_INVALID");
+  });
+
+  it("a key client cannot be a user login", () => {
+    const api = new FakeAPI();
+    expect(() => api.client({ apiKey: FAKE_API_KEY, role: "user" })).toThrow(InvalidRequestError);
+  });
+});
