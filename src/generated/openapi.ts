@@ -1766,7 +1766,10 @@ export interface paths {
         };
         /**
          * Read the After Call webhook
-         * @description `{"data": null}` when no webhook is set. Read it with admin credentials. Rotate the address's
+         * @deprecated
+         * @description **Deprecated:** use `listLocationWebhooks` and `getWebhook`. While outbound webhooks are on, replies carry `Deprecation: @1799020800`, `Sunset: Mon, 05 Apr 2027 00:00:00 GMT` and a `Link` to the successor; the route is removed no sooner than the Sunset date.
+         *
+         *     `{"data": null}` when no webhook is set. Read it with admin credentials. Rotate the address's
          *     path token every 90 days and
          *     when someone with access to the location leaves.
          *
@@ -1774,7 +1777,10 @@ export interface paths {
         get: operations["getAfterCallWebhook"];
         /**
          * Set the After Call webhook
-         * @description One HTTPS URL per location. It receives **every call at the location**, whatever users'
+         * @deprecated
+         * @description **Deprecated:** use `createLocationWebhook` and `updateWebhook`. While outbound webhooks are on, replies carry `Deprecation: @1799020800`, `Sunset: Mon, 05 Apr 2027 00:00:00 GMT` and a `Link` to the successor; the route is removed no sooner than the Sunset date.
+         *
+         *     One HTTPS URL per location. It receives **every call at the location**, whatever users'
          *     number mappings say. `enabled` defaults to `true`. There is no delete: pause with
          *     `enabled: false`. Frontline logins get 403. Treat the URL as a secret.
          *
@@ -1800,11 +1806,229 @@ export interface paths {
         put?: never;
         /**
          * Send a test After Call event
-         * @description Sends the test payload (`is_test: true`) to the **saved** URL, even while paused.
+         * @deprecated
+         * @description **Deprecated:** use `testWebhook`. While outbound webhooks are on, replies carry `Deprecation: @1799020800`, `Sunset: Mon, 05 Apr 2027 00:00:00 GMT` and a `Link` to the successor; the route is removed no sooner than the Sunset date.
+         *
+         *     Sends the test payload (`is_test: true`) to the **saved** URL, even while paused.
          *     A URL in the request body is ignored.
          *
          */
         post: operations["testAfterCallWebhook"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/locations/{locationId}/webhooks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                locationId: components["parameters"]["locationId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * List the location's webhooks
+         * @description Every webhook of the location. Needs `calls:write`; frontline logins get 403. A webhook carrying an
+         *     event your login has no scope for is left out. Never returns a signing secret's value.
+         *
+         */
+        get: operations["listLocationWebhooks"];
+        put?: never;
+        /**
+         * Create a location webhook
+         * @description HTTPS only; private and loopback addresses are refused (422). `enabled` defaults to `true`,
+         *     `receiver_drops_duplicates` to `false`. The reply (201, `Cache-Control: no-store`) carries the first
+         *     signing secret as `signing_secret`, the only time it is returned without a view: store it in your
+         *     secret store. `first_alert_triggered` is refused with 422 `EVENT_NOT_SUPPORTED` for now. One webhook
+         *     per event per location: 409 `CONFLICT` otherwise.
+         *
+         */
+        post: operations["createLocationWebhook"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/webhooks/{webhookId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                webhookId: components["parameters"]["webhookId"];
+            };
+            cookie?: never;
+        };
+        /** Read a webhook */
+        get: operations["getWebhook"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete a webhook
+         * @description Its signing secrets stop signing at once.
+         */
+        delete: operations["deleteWebhook"];
+        options?: never;
+        head?: never;
+        /**
+         * Change a webhook
+         * @description Fields left out are kept.
+         */
+        patch: operations["updateWebhook"];
+        trace?: never;
+    };
+    "/webhooks/{webhookId}/signing-secrets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                webhookId: components["parameters"]["webhookId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * List a webhook's signing secrets
+         * @description The last 4 characters of each secret; never a value.
+         */
+        get: operations["listWebhookSigningSecrets"];
+        put?: never;
+        /**
+         * Replace a webhook's signing secret
+         * @description A new secret, returned as `signing_secret` (201, `Cache-Control: no-store`). The one it replaces is in
+         *     `previous` and keeps signing until its `expires_at` (24 hours): requests carry both signatures until
+         *     then. At most 5 per webhook per hour (429 `RATE_LIMITED`).
+         *
+         */
+        post: operations["createWebhookSigningSecret"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/webhooks/{webhookId}/signing-secrets/{secretId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                webhookId: components["parameters"]["webhookId"];
+                secretId: components["parameters"]["secretId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * View a signing secret
+         * @description The secret's value as `signing_secret` (`Cache-Control: no-store`). Every view is audited. At most 20
+         *     per webhook per hour (429 `RATE_LIMITED`).
+         *
+         */
+        get: operations["getWebhookSigningSecret"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/webhooks/{webhookId}/test-deliveries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                webhookId: components["parameters"]["webhookId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Send a test event
+         * @description Sends the test event (`is_test: true`) to the webhook's URL, signed, with a fresh `webhook-id` that is
+         *     never stored. One per webhook per 10 seconds. 503 `SIGNING_UNAVAILABLE` when it could not be signed:
+         *     nothing was sent.
+         *
+         */
+        post: operations["testWebhook"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/webhooks/{webhookId}/deliveries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                webhookId: components["parameters"]["webhookId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * List a webhook's deliveries
+         * @description Newest first. A delivery is one event for one webhook; its `id` is the `webhook-id` your receiver sees
+         *     on every attempt and resend. The body sent is never returned.
+         *
+         */
+        get: operations["listWebhookDeliveries"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/webhooks/{webhookId}/deliveries/{deliveryId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                webhookId: components["parameters"]["webhookId"];
+                /** @description The delivery id, which is also the `webhook-id` header your receiver saw. */
+                deliveryId: components["parameters"]["deliveryId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Read a delivery
+         * @description The delivery, as in the list, with its attempts, oldest first.
+         */
+        get: operations["getWebhookDelivery"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/webhooks/{webhookId}/deliveries/{deliveryId}/attempts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                webhookId: components["parameters"]["webhookId"];
+                /** @description The delivery id, which is also the `webhook-id` header your receiver saw. */
+                deliveryId: components["parameters"]["deliveryId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resend a delivery
+         * @description Starts a fresh round of retries for the same delivery: the receiver gets the same `webhook-id` and
+         *     body, signed with the current secret. 409 `CONFLICT` while it is `waiting` or `sending`, once its body
+         *     was cleared (after 30 days), or when the webhook is off or no longer sends this event. At most 30 per
+         *     webhook per hour (429 `RATE_LIMITED` with `Retry-After`).
+         *
+         */
+        post: operations["resendWebhookDelivery"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3214,6 +3438,145 @@ export interface components {
                 connector_id?: string;
             };
         };
+        /**
+         * @description `first_alert_triggered` is refused (422 `EVENT_NOT_SUPPORTED`) until First Alert moves onto this API.
+         * @enum {string}
+         */
+        OutboundWebhookEvent: "end_of_call_summary" | "first_alert_triggered";
+        OutboundWebhook: {
+            /** Format: uuid */
+            id: string;
+            owner: {
+                /** @enum {string} */
+                type: "location" | "user";
+                /** Format: uuid */
+                location_id?: string;
+                /** Format: uuid */
+                user_id?: string;
+            };
+            /** Format: uri */
+            url: string;
+            events: components["schemas"]["OutboundWebhookEvent"][];
+            enabled: boolean;
+            receiver_drops_duplicates: boolean;
+            /** @description Only in the create reply: the first signing secret (`whsec_...`). Treat it as a password. */
+            signing_secret?: string;
+            signing_secret_last4: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        OutboundWebhookResponse: {
+            data?: components["schemas"]["OutboundWebhook"];
+        };
+        OutboundWebhookList: {
+            data?: components["schemas"]["OutboundWebhook"][];
+        };
+        SigningSecret: {
+            /** Format: uuid */
+            id: string;
+            /** @description The value (`whsec_...`): only when created or viewed. Treat it as a password. */
+            signing_secret?: string;
+            last4: string;
+            /** @enum {string} */
+            created_via: "webhook_created" | "rotation" | "backfill";
+            /** Format: date-time */
+            created_at: string;
+            /**
+             * Format: date-time
+             * @description When it stops signing; null while it is the current secret.
+             */
+            expires_at: string | null;
+            /** @description Only in the reply to a new secret, while the one it replaced still signs. */
+            previous?: {
+                /** Format: uuid */
+                id?: string;
+                last4?: string;
+                /** Format: date-time */
+                expires_at?: string | null;
+            };
+        };
+        SigningSecretResponse: {
+            data?: components["schemas"]["SigningSecret"];
+        };
+        SigningSecretList: {
+            data?: components["schemas"]["SigningSecret"][];
+        };
+        TestDeliveryResponse: {
+            data?: {
+                /** @enum {string} */
+                status: "delivered" | "failed";
+                /** @description HTTP status your endpoint returned. */
+                http_status: number | null;
+                duration_ms: number;
+                error_class: components["schemas"]["DeliveryErrorClass"] | null;
+            };
+        };
+        /** @enum {string} */
+        DeliveryStatus: "waiting" | "sending" | "delivered" | "failed" | "cancelled";
+        /** @enum {string} */
+        DeliveryErrorClass: "timeout" | "connect" | "tls" | "blocked_address" | "redirect" | "unknown_outcome" | "http_4xx" | "http_5xx";
+        Delivery: {
+            /**
+             * Format: uuid
+             * @description The `webhook-id` your receiver sees on every attempt and resend.
+             */
+            id: string;
+            /** Format: uuid */
+            webhook_id: string;
+            event_type: string;
+            /** @description The call id. */
+            subject_id: string;
+            status: components["schemas"]["DeliveryStatus"];
+            attempt_count: number;
+            /** Format: date-time */
+            last_attempt_at: string | null;
+            /**
+             * Format: date-time
+             * @description Only while `waiting` or `sending`.
+             */
+            next_attempt_at: string | null;
+            last_http_status: number | null;
+            last_error_class: components["schemas"]["DeliveryErrorClass"] | null;
+            /** @description The stored body was cleared after 30 days; it cannot be resent. */
+            body_cleared: boolean;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        DeliveryAttempt: {
+            /** Format: uuid */
+            id: string;
+            /** Format: date-time */
+            attempted_at: string;
+            http_status: number | null;
+            duration_ms: number;
+            error_class: components["schemas"]["DeliveryErrorClass"] | null;
+            /** @description The id of the person whose resend started this attempt. */
+            resent_by: string | null;
+        };
+        DeliveryList: {
+            data?: components["schemas"]["Delivery"][];
+            pagination?: {
+                next_cursor?: string | null;
+                has_more?: boolean;
+            };
+        };
+        DeliveryDetailResponse: {
+            data?: components["schemas"]["Delivery"] & {
+                attempts?: components["schemas"]["DeliveryAttempt"][];
+            };
+        };
+        DeliveryResendResponse: {
+            data?: {
+                /** Format: uuid */
+                id?: string;
+                /** @enum {string} */
+                status?: "waiting";
+            };
+        };
     };
     responses: {
         /** @description Malformed request (bad UUID, bad cursor, date without time, limit out of range, missing field). */
@@ -3357,6 +3720,10 @@ export interface components {
         locationIds: string[];
         /** @description Narrow to one company. */
         companyIdFilter: string;
+        webhookId: string;
+        secretId: string;
+        /** @description The delivery id, which is also the `webhook-id` header your receiver saw. */
+        deliveryId: string;
     };
     requestBodies: never;
     headers: never;
@@ -7818,6 +8185,387 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    listLocationWebhooks: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                locationId: components["parameters"]["locationId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The location's webhooks. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OutboundWebhookList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    createLocationWebhook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                locationId: components["parameters"]["locationId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /**
+                     * Format: uri
+                     * @description HTTPS only. Private and loopback addresses are refused.
+                     */
+                    url: string;
+                    events: components["schemas"]["OutboundWebhookEvent"][];
+                    /** @default true */
+                    enabled?: boolean;
+                    /**
+                     * @description Your receiver drops repeated events by webhook-id, so a request that was written but got no answer may be sent again.
+                     * @default false
+                     */
+                    receiver_drops_duplicates?: boolean;
+                };
+            };
+        };
+        responses: {
+            /** @description Created. `Location` points to the webhook. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OutboundWebhookResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Unprocessable"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getWebhook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                webhookId: components["parameters"]["webhookId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The webhook. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OutboundWebhookResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    deleteWebhook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                webhookId: components["parameters"]["webhookId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    updateWebhook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                webhookId: components["parameters"]["webhookId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /**
+                     * Format: uri
+                     * @description HTTPS only. Private and loopback addresses are refused.
+                     */
+                    url?: string;
+                    events?: components["schemas"]["OutboundWebhookEvent"][];
+                    enabled?: boolean;
+                    receiver_drops_duplicates?: boolean;
+                };
+            };
+        };
+        responses: {
+            /** @description The changed webhook. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OutboundWebhookResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Unprocessable"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    listWebhookSigningSecrets: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                webhookId: components["parameters"]["webhookId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The secrets, newest first. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SigningSecretList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    createWebhookSigningSecret: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                webhookId: components["parameters"]["webhookId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Created. `Location` points to the secret. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SigningSecretResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getWebhookSigningSecret: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                webhookId: components["parameters"]["webhookId"];
+                secretId: components["parameters"]["secretId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The secret with its value. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SigningSecretResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    testWebhook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                webhookId: components["parameters"]["webhookId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The outcome. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestDeliveryResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    listWebhookDeliveries: {
+        parameters: {
+            query?: {
+                status?: components["schemas"]["DeliveryStatus"];
+                /** @description Opaque `next_cursor` from the previous page. URL-encode it (it can contain `+`, `/` and `=`). A malformed cursor returns 400. */
+                cursor?: components["parameters"]["cursor"];
+                /** @description Page size. Send 100 and follow `next_cursor`. */
+                limit?: components["parameters"]["limit20"];
+            };
+            header?: never;
+            path: {
+                webhookId: components["parameters"]["webhookId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of deliveries. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeliveryList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getWebhookDelivery: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                webhookId: components["parameters"]["webhookId"];
+                /** @description The delivery id, which is also the `webhook-id` header your receiver saw. */
+                deliveryId: components["parameters"]["deliveryId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The delivery. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeliveryDetailResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    resendWebhookDelivery: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                webhookId: components["parameters"]["webhookId"];
+                /** @description The delivery id, which is also the `webhook-id` header your receiver saw. */
+                deliveryId: components["parameters"]["deliveryId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Accepted. `Location` points to the delivery. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeliveryResendResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
             429: components["responses"]["TooManyRequests"];
             503: components["responses"]["ServiceUnavailable"];
         };

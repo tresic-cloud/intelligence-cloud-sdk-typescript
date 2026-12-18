@@ -115,6 +115,8 @@ function bodyRule(requestBody) {
 
 // ---------------------------------------------------------------- operations
 const operations = {};
+// deprecated operations and what replaces them: kept out of the operation table, written as @deprecated on the wrappers
+const deprecated = {};
 for (const [path, item] of Object.entries(doc.paths)) {
   const shared = item.parameters ?? [];
   for (const method of ["get", "post", "put", "patch", "delete"]) {
@@ -141,6 +143,7 @@ for (const [path, item] of Object.entries(doc.paths)) {
       response: success.length ? mergeShapes(success) : null,
       summary: op.summary ?? "",
     };
+    if (op.deprecated) deprecated[op.operationId] = op["x-replaced-by"] ?? [];
   }
 }
 
@@ -195,7 +198,10 @@ for (const [ns, ops] of Object.entries(byNs)) {
     const opts = [op.hasBody ? "body" : null, op.query.length ? "query" : null].filter(Boolean).join(", ");
     const paged = id.startsWith("list") && op.query.some((q) => q.name === "cursor");
     const summary = (op.summary || id).replace(/\*\//g, "");
-    lines.push(`    /** ${summary}. \`${op.method} ${op.path}\`${paged ? ". One page: rows (unwrapped) in \`items\`." : ""} */`);
+    const doc = `${summary}. \`${op.method} ${op.path}\`${paged ? ". One page: rows (unwrapped) in \`items\`." : ""}`;
+    const gone = deprecated[id];
+    if (gone === undefined) lines.push(`    /** ${doc} */`);
+    else lines.push("    /**", `     * ${doc}`, `     * @deprecated ${gone.length ? `Use ${gone.map((r) => `\`${r}\``).join(" or ")}.` : "See the API reference."}`, "     */");
     if (paged) {
       lines.push(`    ${id}: (${args.join(", ")}): Promise<Page<ItemOf<"${id}">, ResponseOf<"${id}">>> => c.page("${id}", ${pathList}, { ${opts} }),`);
     } else {

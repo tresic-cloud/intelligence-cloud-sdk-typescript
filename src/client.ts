@@ -83,6 +83,29 @@ function uniq<T>(xs: Iterable<T>): T[] {
   return [...new Set(xs)];
 }
 
+type GeneratedWebhooks = ReturnType<typeof makeWebhooks>;
+type DeprecatedWebhookOps = "getAfterCallWebhook" | "saveAfterCallWebhook" | "testAfterCallWebhook";
+/**
+ * `client.webhooks`. Spelled out so the published types carry the deprecations (inferred types drop TSDoc).
+ */
+export type WebhooksNamespace = Omit<GeneratedWebhooks, DeprecatedWebhookOps> & {
+  /**
+   * Read the After Call webhook. `GET /locations/{locationId}/after-call/automation`
+   * @deprecated Use `listLocationWebhooks` or `getWebhook`. The route answers until at least 5 April 2027.
+   */
+  getAfterCallWebhook: GeneratedWebhooks["getAfterCallWebhook"];
+  /**
+   * Set the After Call webhook. `PUT /locations/{locationId}/after-call/automation`
+   * @deprecated Use `createLocationWebhook` or `updateWebhook`. The route answers until at least 5 April 2027.
+   */
+  saveAfterCallWebhook: GeneratedWebhooks["saveAfterCallWebhook"];
+  /**
+   * Send a test After Call event. `POST /locations/{locationId}/after-call/automation/test`
+   * @deprecated Use `testWebhook`. The route answers until at least 5 April 2027.
+   */
+  testAfterCallWebhook: GeneratedWebhooks["testAfterCallWebhook"];
+};
+
 /**
  * Intelligence Cloud partner API client. One client per credential.
  *
@@ -115,7 +138,8 @@ export class Client {
   readonly alerts;
   readonly tasks;
   readonly insights;
-  readonly webhooks;
+  /** Outbound webhooks: location webhooks, signing secrets, test sends, the delivery log and resend. */
+  readonly webhooks: WebhooksNamespace;
   /** Conversation intelligence helpers (frontline credentials). */
   readonly intelligence: Intelligence;
   /** Create and maintain customers: teams, people, lines, alerts (administrator login). */
@@ -521,8 +545,11 @@ export class Client {
   getInsightsDashboard(filters: Parameters<Intelligence["getInsightsDashboard"]>[0]) { return this.intelligence.getInsightsDashboard(filters); }
   listTopicCalls(slug: string, filters?: TopicCallSearch) { return this.intelligence.listTopicCalls(slug, filters); }
   iterTopicCalls(slug: string, filters?: Omit<TopicCallSearch, "cursor"> & { maxItems?: number }) { return this.intelligence.iterTopicCalls(slug, filters); }
+  /** @deprecated Use `client.webhooks.listLocationWebhooks` or `getWebhook`. See `Intelligence.getAfterCallWebhook`. */
   getAfterCallWebhook(locationId: string) { return this.intelligence.getAfterCallWebhook(locationId); }
+  /** @deprecated Use `client.webhooks.createLocationWebhook` or `updateWebhook`. See `Intelligence.setAfterCallWebhook`. */
   setAfterCallWebhook(locationId: string, url: string, enabled = true) { return this.intelligence.setAfterCallWebhook(locationId, url, enabled); }
+  /** @deprecated Use `client.webhooks.testWebhook`. See `Intelligence.testAfterCallWebhook`. */
   testAfterCallWebhook(locationId: string) { return this.intelligence.testAfterCallWebhook(locationId); }
   getFirstAlertWebhook(locationId: string) { return this.intelligence.getFirstAlertWebhook(locationId); }
   setFirstAlertWebhook(locationId: string, url: string | null) { return this.intelligence.setFirstAlertWebhook(locationId, url); }
