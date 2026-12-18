@@ -301,6 +301,7 @@ describe("the fake and keys", () => {
     expect(() => api.client({ apiKey: FAKE_API_KEY, role: "admin", asUser: "base.user11@example.com" })).toThrow('asUser needs role: "user"');
     expect(() => api.client({ apiKey: FAKE_API_KEY, asUser: "base.user11@example.com" })).toThrow('asUser needs role: "user"');
     expect(() => api.client({ apiKey: FAKE_API_KEY, role: "user", asUser: "nobody@example.com" })).toThrow(InvalidRequestError);
+    expect(() => api.client({ apiKey: 42 as never, role: "user" })).toThrow(InvalidRequestError); // not a key: nothing is recorded
     expect(api.requests).toHaveLength(0);
   });
 });
@@ -342,6 +343,8 @@ describe("the fake and a frontline user's own key", () => {
     api.seedCalls(3);
     const c = api.client({ apiKey: FAKE_API_KEY, role: "user" });
     expect((await c.account.getMe()).data).toMatchObject({ role: "frontline_user", user_type: "company_user" });
+    const same = api.client({ apiKey: FAKE_API_KEY, role: "frontline_user" as never }); // the platform's role name works too
+    expect((await same.account.getMe()).data).toMatchObject({ role: "frontline_user" });
     expect((await c.conversations.calls()).length).toBe(3);
     expect(api.authLog).toEqual([]);
   });
