@@ -1,5 +1,5 @@
 import { Core, type AuthMethod, type BodyOf, type ClientOptions, type ItemOf, type ResponseOf } from "./core.js";
-import { ConnectorError, ConnectorTimeoutError, InvalidRequestError, ValidationError } from "./errors.js";
+import { ConflictError, ConnectorError, ConnectorTimeoutError, InvalidRequestError, ValidationError } from "./errors.js";
 import type { components } from "./generated/openapi.js";
 import {
   makeAccount,
@@ -85,10 +85,33 @@ function uniq<T>(xs: Iterable<T>): T[] {
 
 type GeneratedWebhooks = ReturnType<typeof makeWebhooks>;
 type DeprecatedWebhookOps = "getAfterCallWebhook" | "saveAfterCallWebhook" | "testAfterCallWebhook";
+type WrappedWebhookOps = DeprecatedWebhookOps | "createWebhookSigningSecret";
+
+/** The secret id at the end of `…/signing-secrets/{secretId}` (query ignored), or null for any other address. */
+function secretIdFromLocation(location: string | null | undefined): string | null {
+  if (!location) return null;
+  const parts = location.split("?", 1)[0]!.replace(/\/+$/, "").split("/");
+  const id = parts[parts.length - 1];
+  return parts.length >= 2 && parts[parts.length - 2] === "signing-secrets" && id ? id : null;
+}
 /**
  * `client.webhooks`. Spelled out so the published types carry the deprecations (inferred types drop TSDoc).
  */
-export type WebhooksNamespace = Omit<GeneratedWebhooks, DeprecatedWebhookOps> & {
+export type WebhooksNamespace = Omit<GeneratedWebhooks, WrappedWebhookOps> & {
+  /**
+   * Create a new signing secret. `POST /webhooks/{webhookId}/signing-secrets`
+   *
+   * Sends an `Idempotency-Key` (a new UUID unless you pass `{ idempotencyKey }`), reused on retries,
+   * so a network failure or 5xx is retried without making a second secret. If the API answers that
+   * this key already made a secret (409 `SECRET_ALREADY_CREATED`: the first try's reply was lost),
+   * the SDK reads that secret at the address the API names (`getWebhookSigningSecret`, an audited,
+   * rate-limited view) and returns it; that reply has no `previous`. Any other 409 is thrown as
+   * `ConflictError`, whose `location` holds the reply's `Location` header when there is one.
+   */
+  createWebhookSigningSecret: (
+    webhookId: string,
+    options?: { idempotencyKey?: string },
+  ) => Promise<ResponseOf<"createWebhookSigningSecret"> | ResponseOf<"getWebhookSigningSecret">>;
   /**
    * Read the After Call webhook. `GET /locations/{locationId}/after-call/automation`
    * @deprecated Use `listLocationWebhooks` or `getWebhook`. The route answers until at least 5 April 2027.
@@ -164,7 +187,20 @@ export class Client {
     this.alerts = makeAlerts(c);
     this.tasks = makeTasks(c);
     this.insights = makeInsights(c);
-    this.webhooks = makeWebhooks(c);
+    const webhooks = makeWebhooks(c);
+    this.webhooks = {
+      ...webhooks,
+      createWebhookSigningSecret: async (webhookId: string, o: { idempotencyKey?: string } = {}) => {
+        const key = o.idempotencyKey ?? (await uuid4());
+        try {
+          return (await c.call("createWebhookSigningSecret", [webhookId], { idempotencyKey: key })) as ResponseOf<"createWebhookSigningSecret">;
+        } catch (err) {
+          const secretId = err instanceof ConflictError && err.code === "SECRET_ALREADY_CREATED" ? secretIdFromLocation(err.location) : null;
+          if (secretId === null) throw err;
+          return webhooks.getWebhookSigningSecret(webhookId, secretId);
+        }
+      },
+    };
     this.afterCallSettings = makeAfterCallSettings(c);
 
     // ---------------------------------------------------------------- companies

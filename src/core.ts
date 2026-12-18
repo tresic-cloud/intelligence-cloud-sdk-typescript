@@ -578,8 +578,8 @@ export class Core {
 
   /**
    * Send with the retry policy (README "Retries"). Network failures and 5xx are retried up to
-   * `maxRetries` with backoff for idempotent requests (reads, updates, deletes, user create with its
-   * idempotency key) and for sign-in and token renewal (`retryFailures`; renewal retries a network
+   * `maxRetries` with backoff for idempotent requests (reads, updates, deletes, user create and
+   * signing-secret create with their idempotency key) and for sign-in and token renewal (`retryFailures`; renewal retries a network
    * failure only when the request never left, `onlyUnsent`, so a refresh token is never sent twice).
    * 429 honours Retry-After up to 60 seconds; a longer one is returned at once. The deadline caps the
    * whole call, sign-in and renewal included.
@@ -744,7 +744,7 @@ export class Core {
       case res.status === 404:
         return new NotFoundError(res.status, code, message, extra);
       case res.status === 409:
-        return new ConflictError(res.status, code, message, { ...extra, extensions });
+        return new ConflictError(res.status, code, message, { ...extra, extensions, location: res.headers.get("location") });
       case res.status === 400 || res.status === 422:
         return new ValidationError(res.status, code, message, extra);
       case res.status === 429:

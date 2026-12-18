@@ -225,7 +225,7 @@ One webhook model for every event Intelligence Cloud sends to your systems. A lo
 | `updateWebhook(webhookId, { url?, events?, enabled?, receiver_drops_duplicates? })` | `PATCH /webhooks/{id}` | Changes only the fields given; `enabled: false` pauses it |
 | `deleteWebhook(webhookId)` | `DELETE /webhooks/{id}` | Deletes it; its secrets stop signing at once. Resolves to `undefined` |
 | `listWebhookSigningSecrets(webhookId)` | `GET …/signing-secrets` | The secrets, last 4 characters only (`last4`, `created_via`, `expires_at`) |
-| `createWebhookSigningSecret(webhookId)` | `POST …/signing-secrets` | A new secret (`signing_secret`); the one it replaces is in `previous` and keeps signing until its `expires_at` (24 hours). At most 5 an hour |
+| `createWebhookSigningSecret(webhookId, { idempotencyKey? })` | `POST …/signing-secrets` | A new secret (`signing_secret`); the one it replaces is in `previous` and keeps signing until its `expires_at` (24 hours). Sends an `Idempotency-Key` and is retried (see below). At most 5 an hour |
 | `getWebhookSigningSecret(webhookId, secretId)` | `GET …/signing-secrets/{secretId}` | One secret with its value. Audited; at most 20 views an hour |
 | `testWebhook(webhookId)` | `POST …/test-deliveries` | Sends a signed test event (`is_test: true`). Returns `{ status: "delivered" \| "failed", http_status, duration_ms, error_class }`. One every 10 seconds |
 | `listWebhookDeliveries(webhookId, { status?, cursor?, limit? })` / `iterWebhookDeliveries` | `GET …/deliveries` | The delivery log, newest first, as a `Page`. `status`: `waiting`, `sending`, `delivered`, `failed`, `cancelled`; `limit` 1 to 100 (default 20) |
@@ -235,6 +235,8 @@ One webhook model for every event Intelligence Cloud sends to your systems. A lo
 - `events` is `["end_of_call_summary"]` today. `first_alert_triggered` is refused with 422 `EVENT_NOT_SUPPORTED` until First Alert moves onto this model. A location has one webhook per event: a second gets 409 (`ConflictError`).
 - **Treat a signing secret like a password.** Put it straight into your secret store; never log it or print the reply that carries it. Create and view replies are sent with `Cache-Control: no-store`.
 - **Replacing a secret:** call `createWebhookSigningSecret`, deploy the new secret to your receiver, and you are done. For 24 hours every delivery carries two signatures, one per secret, so a receiver holding either one verifies.
+- `createLocationWebhook`, `testWebhook` and `resendWebhookDelivery` are never repeated after a 5xx or a lost answer (reads, updates and deletes are, as described under "Retries"); read the webhook or the delivery log before you try again.
+- `createWebhookSigningSecret` sends an `Idempotency-Key` (pass `{ idempotencyKey }` to choose it) and is retried like user create. If an earlier try already made the secret and only its answer was lost, the API answers `409 SECRET_ALREADY_CREATED` with the secret's address; the SDK then reads that secret (an audited view) and returns it, without `previous`. Any other 409 is thrown as `ConflictError`, whose `.location` holds the `Location` header when there is one (null otherwise).
 - A delivery's `id` is the `webhook-id` header your receiver saw. `subject_id` is the call id. `last_error_class` is one of `timeout`, `connect`, `tls`, `blocked_address`, `redirect`, `unknown_outcome`, `http_4xx`, `http_5xx`. The body sent is never returned.
 - `receiver_drops_duplicates: true` tells the platform your receiver drops repeats by `webhook-id`, so a request that was sent but got no answer may be sent again.
 - Errors: 404 `NotFoundError` (unknown, another tenant's, or the routes are off), 409 `ConflictError`, 422 `ValidationError` (a URL that is not HTTPS or points at a private address), 429 `RateLimitError`, 503 `ApiError` with code `SIGNING_UNAVAILABLE` (nothing was sent).
@@ -524,7 +526,7 @@ One policy, the same in every SDK:
 
 | Situation | What the client does |
 |---|---|
-| Network failure (no connection, timeout) or 5xx on a read, update, delete, or user create (which carries an idempotency key, reused on every try) | Retries up to `maxRetries` (3) times with exponential backoff and jitter: about 0.5, 1 and 2 seconds plus up to half again |
+| Network failure (no connection, timeout) or 5xx on a read, update, delete, user create or signing-secret create (each carries an idempotency key, reused on every try) | Retries up to `maxRetries` (3) times with exponential backoff and jitter: about 0.5, 1 and 2 seconds plus up to half again |
 | Sign-in | Retried after a failure that provably never left, after a 5xx, and after a 429 whose `Retry-After` is within the wait limit (it waits once). A timeout, a reset or any failure **after** the request was sent is **not** retried: the error is thrown |
 | Token renewal | The refresh token is sent again **only** after a 429 (the server did not use it) or after a failure where the request provably never left this machine (see below). Any other outcome (a 5xx, a failure after the request left, an unreadable answer) may have used it: it is never resent, and the client signs in instead |
 | Network failure or 5xx on any other create | Not retried: the error is thrown, so nothing is created twice |
@@ -561,7 +563,7 @@ IntelligenceCloudError
 │   │   └─ PasswordExpiredError
 │   ├─ ApiKeyNotAllowedError (403 API_KEY_NOT_ALLOWED: not available with an API key; operation)
 │   ├─ NotFoundError (404: not found, or outside what this login can see)
-│   ├─ ConflictError (409: duplicate, already active or inactive, extension held elsewhere; .extensions)
+│   ├─ ConflictError (409: duplicate, already active or inactive, extension held elsewhere; .extensions, .location)
 │   ├─ ValidationError (400, 422)
 │   ├─ RateLimitError (429; .retryAfter)
 │   └─ NetworkError (status 0; .kind transport | timeout | decoding; .requestSent; the underlying error is not attached)

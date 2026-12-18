@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { Client, ConflictError, InvalidRequestError, NotFoundError, RateLimitError, ValidationError } from "../../src/index.js";
 import { OPERATIONS } from "../../src/generated/spec.js";
 import { FAKE_API_KEY } from "../../src/testing/index.js";
-import { jsonResponse } from "./mock-fetch.js";
+import { fetchFailure, jsonResponse, makeClient } from "./mock-fetch.js";
 
 const LOC = "0193a000-0000-7000-8000-00000000000a";
 const HOOK = "0193f2a0-0000-7000-8000-000000000001";
@@ -174,6 +174,97 @@ describe("signing secrets", () => {
     await expect(c.webhooks.createWebhookSigningSecret(HOOK)).rejects.toBeInstanceOf(RateLimitError);
   });
 
+  // Signing-secret create sends an Idempotency-Key (intelligence-cloud#1583, docs#29), so it is retried like
+  // user create, and a retry the API already answered (409 SECRET_ALREADY_CREATED) reads the secret it made.
+  const SECRET_LOCATION = `/api/v1/webhooks/${HOOK}/signing-secrets/${SECRET_ID}`;
+  const created = () => jsonResponse(201, { data: { ...secret, signing_secret: WHSEC, previous: null } });
+  const alreadyCreated = () =>
+    jsonResponse(409, {
+      error: {
+        code: "SECRET_ALREADY_CREATED",
+        message: "A signing secret was already created for this Idempotency-Key. Its value is shown only once; view it at the address in the Location header.",
+      },
+    }, { location: SECRET_LOCATION, "cache-control": "no-store" });
+  const inProgress = () => jsonResponse(409, { error: "request is already in progress" });
+  /** POST /signing-secrets answers each reply in turn; GET of the secret answers `read`. Retries on. */
+  function secretClient(replies: Array<() => Response>, read: () => Response = () => jsonResponse(200, { data: { ...secret, signing_secret: WHSEC } })) {
+    const r = makeClient((s) => {
+      if (s.method === "POST") return replies[Math.min(posts().length, replies.length) - 1]!();
+      return read();
+    }, { email: undefined, password: undefined, apiKey: FAKE_API_KEY, maxRetries: 3 });
+    const posts = () => r.requests.filter((s) => s.method === "POST");
+    return { c: r.client, requests: r.requests, posts };
+  }
+
+  it("createWebhookSigningSecret sends an Idempotency-Key: a UUID by default, the given one when passed", async () => {
+    const { c, posts } = secretClient([created]);
+    await c.webhooks.createWebhookSigningSecret(HOOK);
+    await c.webhooks.createWebhookSigningSecret(HOOK, { idempotencyKey: "my-key-1" });
+    const keys = posts().map((s) => s.headers["idempotency-key"]);
+    expect(keys[0]).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    expect(keys[1]).toBe("my-key-1");
+  });
+
+  it("createWebhookSigningSecret: a 502 is retried once with the same key and returns the secret", async () => {
+    const { c, posts } = secretClient([() => err(502, "BAD_GATEWAY"), created]);
+    const r = await c.webhooks.createWebhookSigningSecret(HOOK);
+    expect(r.data?.signing_secret).toBe(WHSEC);
+    const keys = posts().map((s) => s.headers["idempotency-key"]);
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).toBeTruthy();
+    expect(keys[1]).toBe(keys[0]);
+  });
+
+  it("createWebhookSigningSecret: a network failure is retried with the same key", async () => {
+    let n = 0;
+    const keys: string[] = [];
+    const fetchFn = async (_input: RequestInfo | URL, init: RequestInit = {}) => {
+      keys.push((init.headers as Record<string, string>)["Idempotency-Key"]!);
+      if (++n === 1) throw fetchFailure("ECONNRESET", "read");
+      return created();
+    };
+    const c = new Client({ apiKey: FAKE_API_KEY, fetch: fetchFn as typeof fetch, sleep: async () => {}, random: () => 0.5, maxRetries: 3 });
+    expect((await c.webhooks.createWebhookSigningSecret(HOOK)).data?.signing_secret).toBe(WHSEC);
+    expect(keys).toHaveLength(2);
+    expect(keys[1]).toBe(keys[0]);
+  });
+
+  it("createWebhookSigningSecret: a retry the API already answered (409 SECRET_ALREADY_CREATED) returns the secret it made", async () => {
+    // the first try made the secret but its reply was lost (here a 502); the retry gets 409 with a Location
+    const { c, requests } = secretClient([() => err(502, "BAD_GATEWAY"), alreadyCreated]);
+    const r = await c.webhooks.createWebhookSigningSecret(HOOK);
+    expect(r.data?.id).toBe(SECRET_ID);
+    expect(r.data?.signing_secret).toBe(WHSEC);
+    expect(requests.map((s) => `${s.method} ${s.path}`)).toEqual([
+      `POST /webhooks/${HOOK}/signing-secrets`,
+      `POST /webhooks/${HOOK}/signing-secrets`,
+      `GET /webhooks/${HOOK}/signing-secrets/${SECRET_ID}`,
+    ]);
+  });
+
+  it("createWebhookSigningSecret: any other 409 (the first try is still running) is thrown, with no location", async () => {
+    const { c, requests } = secretClient([inProgress]);
+    const e = await c.webhooks.createWebhookSigningSecret(HOOK).catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(ConflictError);
+    expect((e as ConflictError).location).toBeNull();
+    expect(requests).toHaveLength(1);
+  });
+
+  it("createWebhookSigningSecret: SECRET_ALREADY_CREATED whose Location is not a signing secret is thrown", async () => {
+    const odd = () => jsonResponse(409, { error: { code: "SECRET_ALREADY_CREATED", message: "m" } }, { location: `/api/v1/webhooks/${HOOK}` });
+    const { c, requests } = secretClient([odd]);
+    await expect(c.webhooks.createWebhookSigningSecret(HOOK)).rejects.toMatchObject({ code: "SECRET_ALREADY_CREATED", location: `/api/v1/webhooks/${HOOK}` });
+    expect(requests).toHaveLength(1);
+  });
+
+  it("a ConflictError keeps the reply's Location header", async () => {
+    const { c } = secretClient([alreadyCreated], () => err(404, "NOT_FOUND"));
+    await expect(c.webhooks.createWebhookSigningSecret(HOOK)).rejects.toBeInstanceOf(NotFoundError);
+    const e = await c.core.call("createWebhookSigningSecret", [HOOK]).catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(ConflictError);
+    expect((e as ConflictError).location).toBe(SECRET_LOCATION);
+  });
+
   it("getWebhookSigningSecret: GET one secret with its value", async () => {
     const { c, sent } = client(() => jsonResponse(200, { data: { ...secret, signing_secret: WHSEC } }));
     expect((await c.webhooks.getWebhookSigningSecret(HOOK, SECRET_ID)).data?.signing_secret).toBe(WHSEC);
@@ -237,9 +328,9 @@ describe("deliveries", () => {
 });
 
 describe("retries", () => {
+  // createWebhookSigningSecret is not here: it carries an Idempotency-Key, so it is retried (see "signing secrets").
   it.each([
     ["createLocationWebhook", (c: Client) => c.webhooks.createLocationWebhook(LOC, { url: "https://hooks.example.com/ic", events: ["end_of_call_summary"] })],
-    ["createWebhookSigningSecret", (c: Client) => c.webhooks.createWebhookSigningSecret(HOOK)],
     ["testWebhook", (c: Client) => c.webhooks.testWebhook(HOOK)],
     ["resendWebhookDelivery", (c: Client) => c.webhooks.resendWebhookDelivery(HOOK, DELIVERY)],
   ])("%s (POST) is sent once after a 5xx, also with retries on", async (_name, run) => {

@@ -145,9 +145,15 @@ export class NotFoundError extends ApiError {}
 export class ConflictError extends ApiError {
   /** On an extension conflict: the requested extensions the API refused. Empty otherwise. */
   readonly extensions: string[];
-  constructor(status: number, code: string | null, message: string, extra: ApiErrorExtra & { extensions?: string[] } = {}) {
+  /**
+   * The reply's `Location` header, or null when it has none. A repeated signing-secret create
+   * (`SECRET_ALREADY_CREATED`) names there the secret the first request made.
+   */
+  readonly location: string | null;
+  constructor(status: number, code: string | null, message: string, extra: ApiErrorExtra & { extensions?: string[]; location?: string | null } = {}) {
     super(status, code, message, extra);
     this.extensions = extra.extensions ?? [];
+    this.location = extra.location ?? null;
   }
 }
 
