@@ -215,7 +215,7 @@ The three After Call methods use the routes `/locations/{id}/after-call/automati
 
 ## Outbound webhooks: signing secrets and the delivery log
 
-One webhook model for every event Intelligence Cloud sends to your systems. A location's After Call webhook is the first kind. These methods are on `client.webhooks` and need an API key with `calls:write` (or an administrator login); frontline logins get 403. **The routes answer 404 until outbound webhooks are switched on for your platform**; until then use the After Call methods above.
+One webhook model for every event Intelligence Cloud sends to your systems. A location's After Call webhook is the first kind. These methods are on `client.webhooks` and need the `calls:write` scope: an API key with it, or a reseller admin, customer admin, or location admin login (location admins for their own locations). Frontline and reseller support logins get 403. **The routes answer 404 until outbound webhooks are switched on for your platform**; until then use the After Call methods above.
 
 | Method | Route | Does |
 |---|---|---|

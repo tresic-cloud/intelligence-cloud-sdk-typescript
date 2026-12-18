@@ -1830,20 +1830,34 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * List the location's webhooks
-         * @description Every webhook of the location. Needs `calls:write`; frontline logins get 403. A webhook carrying an
-         *     event your login has no scope for is left out. Never returns a signing secret's value.
+         * List a location's webhooks
+         * @description The location's webhooks, each with the last 4 characters of its current signing secret
+         *     (`signing_secret_last4`; empty when the webhook has no secret yet). Never the secret itself.
+         *     Today a location has at most one webhook for `end_of_call_summary`.
+         *
+         *     Needs the `calls:write` scope: reseller admins, customer admins, and location admins for their own locations. Frontline and reseller support logins get 403. A location outside your login's
+         *     reach is 404.
          *
          */
         get: operations["listLocationWebhooks"];
         put?: never;
         /**
          * Create a location webhook
-         * @description HTTPS only; private and loopback addresses are refused (422). `enabled` defaults to `true`,
-         *     `receiver_drops_duplicates` to `false`. The reply (201, `Cache-Control: no-store`) carries the first
-         *     signing secret as `signing_secret`, the only time it is returned without a view: store it in your
-         *     secret store. `first_alert_triggered` is refused with 422 `EVENT_NOT_SUPPORTED` for now. One webhook
-         *     per event per location: 409 `CONFLICT` otherwise.
+         * @description Creates the webhook and its first signing secret. The reply carries the secret in
+         *     `signing_secret` and is sent with `Cache-Control: no-store`; store the secret in your secrets
+         *     manager. You can read it again later with
+         *     `GET /webhooks/{webhookId}/signing-secrets/{secretId}`. `Location` names the new webhook.
+         *
+         *     - `url`: HTTPS only, at most 2048 characters; private and loopback addresses are refused (422).
+         *     - `events`: `["end_of_call_summary"]`. `first_alert_triggered` is refused with 422
+         *       `EVENT_NOT_SUPPORTED`.
+         *     - `enabled` defaults to `true`; `receiver_drops_duplicates` defaults to `false`. Set it to `true`
+         *       only when your receiver drops a request whose `webhook-id` it has already processed: we then
+         *       also repeat a request whose outcome we could not tell. See
+         *       [Verify webhook signatures](https://docs.intelligence.cloud/webhooks/verify-signatures#retries).
+         *     - 409 `CONFLICT`: the location already has a webhook for that event.
+         *
+         *     Needs the `calls:write` scope: reseller admins, customer admins, and location admins for their own locations. Frontline and reseller support logins get 403. Audited.
          *
          */
         post: operations["createLocationWebhook"];
@@ -1862,20 +1876,33 @@ export interface paths {
             };
             cookie?: never;
         };
-        /** Read a webhook */
+        /**
+         * Read a webhook
+         * @description One webhook, with the last 4 characters of its current signing secret. Needs the `calls:write` scope: reseller admins, customer admins, and location admins for their own locations. Frontline and reseller support logins get 403. A webhook outside your login's reach, or a deleted one, is 404.
+         *
+         */
         get: operations["getWebhook"];
         put?: never;
         post?: never;
         /**
          * Delete a webhook
-         * @description Its signing secrets stop signing at once.
+         * @description Deletes the webhook. Deliveries still waiting are cancelled and its signing secrets stop
+         *     working at once. Its delivery history is kept. Needs the `calls:write` scope: reseller admins, customer admins, and location admins for their own locations. Frontline and reseller support logins get 403. Audited.
+         *
          */
         delete: operations["deleteWebhook"];
         options?: never;
         head?: never;
         /**
          * Change a webhook
-         * @description Fields left out are kept.
+         * @description Send only the fields you change; fields you leave out keep their value. The same rules as
+         *     create apply to `url` and `events`.
+         *
+         *     - A new `url` takes effect for every delivery still waiting, signed with the current secret.
+         *     - `enabled: false`, or removing an event, cancels the deliveries still waiting for it.
+         *
+         *     Needs the `calls:write` scope: reseller admins, customer admins, and location admins for their own locations. Frontline and reseller support logins get 403. Audited.
+         *
          */
         patch: operations["updateWebhook"];
         trace?: never;
@@ -1891,15 +1918,27 @@ export interface paths {
         };
         /**
          * List a webhook's signing secrets
-         * @description The last 4 characters of each secret; never a value.
+         * @description The secrets that sign requests now: the current one (`expires_at` null) and, for 24 hours
+         *     after a new one is created, the previous one. Never the secret itself, only `last4`. Needs the
+         *     `calls:write` scope: reseller admins, customer admins, and location admins for their own
+         *     locations. Frontline and reseller support logins get 403.
+         *
+         *     `created_via`: `webhook_created` (made with the webhook), `rotation` (made with
+         *     `POST /webhooks/{webhookId}/signing-secrets`) or `backfill` (made for a webhook that existed
+         *     before signing; nobody has seen it until it is read).
+         *
          */
         get: operations["listWebhookSigningSecrets"];
         put?: never;
         /**
-         * Replace a webhook's signing secret
-         * @description A new secret, returned as `signing_secret` (201, `Cache-Control: no-store`). The one it replaces is in
-         *     `previous` and keeps signing until its `expires_at` (24 hours): requests carry both signatures until
-         *     then. At most 5 per webhook per hour (429 `RATE_LIMITED`).
+         * Create a new signing secret
+         * @description Makes a new secret, which signs every request from now on. The secret it replaces keeps
+         *     signing beside it for 24 hours (its `expires_at` is in `previous`), so each request carries
+         *     two signatures until then. Creating another secret within those 24 hours ends the oldest one
+         *     at once. The reply carries the new secret in `signing_secret`, with `Cache-Control: no-store`;
+         *     `Location` names it.
+         *
+         *     At most 5 a webhook an hour (429 `RATE_LIMITED`). Needs the `calls:write` scope: reseller admins, customer admins, and location admins for their own locations. Frontline and reseller support logins get 403. Audited.
          *
          */
         post: operations["createWebhookSigningSecret"];
@@ -1920,9 +1959,12 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * View a signing secret
-         * @description The secret's value as `signing_secret` (`Cache-Control: no-store`). Every view is audited. At most 20
-         *     per webhook per hour (429 `RATE_LIMITED`).
+         * Read a signing secret
+         * @description Returns the secret in `signing_secret`, with `Cache-Control: no-store`. Use it to collect a
+         *     secret you did not keep, including one made for a webhook that existed before signing
+         *     (`created_via: backfill`). A secret that has expired is 404.
+         *
+         *     At most 20 reads a webhook an hour (429 `RATE_LIMITED`). Needs the `calls:write` scope: reseller admins, customer admins, and location admins for their own locations. Frontline and reseller support logins get 403. Every read is audited.
          *
          */
         get: operations["getWebhookSigningSecret"];
@@ -1947,9 +1989,16 @@ export interface paths {
         put?: never;
         /**
          * Send a test event
-         * @description Sends the test event (`is_test: true`) to the webhook's URL, signed, with a fresh `webhook-id` that is
-         *     never stored. One per webhook per 10 seconds. 503 `SIGNING_UNAVAILABLE` when it could not be signed:
-         *     nothing was sent.
+         * @description Sends one test event (`is_test: true`) to the webhook's address now, even while it is switched
+         *     off, signed with the current secrets under a new `webhook-id`. It is not queued, not retried
+         *     and not kept in the delivery log. No request body.
+         *
+         *     - `status`: `delivered` (your receiver answered 2xx) or `failed`.
+         *     - `http_status`: what your receiver answered, or null when it did not answer.
+         *     - `error_class`: why it failed, as in the delivery log (`redirect`, `http_4xx`, `timeout` …), or null.
+         *
+         *     One test a webhook every 10 seconds (429 `RATE_LIMITED`). 503 `SIGNING_UNAVAILABLE`: the
+         *     request could not be signed, so nothing was sent; try again shortly. Needs the `calls:write` scope: reseller admins, customer admins, and location admins for their own locations. Frontline and reseller support logins get 403. Audited.
          *
          */
         post: operations["testWebhook"];
@@ -1970,8 +2019,22 @@ export interface paths {
         };
         /**
          * List a webhook's deliveries
-         * @description Newest first. A delivery is one event for one webhook; its `id` is the `webhook-id` your receiver sees
-         *     on every attempt and resend. The body sent is never returned.
+         * @description Available once the delivery log is on for your account; until then this route is 404.
+         *
+         *     The webhook's delivery log, newest first. A delivery is one event for this webhook; its `id`
+         *     is the `webhook-id` header your receiver sees on every attempt and every resend. The body
+         *     sent is never returned. Page with `cursor` until `pagination.has_more` is false.
+         *
+         *     - `subject_id`: the call id.
+         *     - `next_attempt_at`: set only while the delivery is `waiting` or `sending`.
+         *     - `body_cleared`: the stored body was cleared 30 days after the event; the delivery can no
+         *       longer be resent.
+         *     - `last_error_class`: `timeout` (timed out before the request was fully sent), `connect`,
+         *       `tls`, `blocked_address` (the address is not allowed), `redirect` (3xx; redirects are never
+         *       followed), `unknown_outcome` (the request was sent and no answer came back), `http_4xx` or
+         *       `http_5xx`.
+         *
+         *     Needs the `calls:write` scope: reseller admins, customer admins, and location admins for their own locations. Frontline and reseller support logins get 403.
          *
          */
         get: operations["listWebhookDeliveries"];
@@ -1995,8 +2058,14 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Read a delivery
-         * @description The delivery, as in the list, with its attempts, oldest first.
+         * Read a delivery and its attempts
+         * @description Available once the delivery log is on for your account; until then this route is 404.
+         *
+         *     One delivery, as in the list, with every attempt, oldest first. `resent_by` is the id of the
+         *     person whose resend started that attempt. A delivery of another webhook is 404. Needs the
+         *     `calls:write` scope: reseller admins, customer admins, and location admins for their own
+         *     locations. Frontline and reseller support logins get 403.
+         *
          */
         get: operations["getWebhookDelivery"];
         put?: never;
@@ -2022,10 +2091,15 @@ export interface paths {
         put?: never;
         /**
          * Resend a delivery
-         * @description Starts a fresh round of retries for the same delivery: the receiver gets the same `webhook-id` and
-         *     body, signed with the current secret. 409 `CONFLICT` while it is `waiting` or `sending`, once its body
-         *     was cleared (after 30 days), or when the webhook is off or no longer sends this event. At most 30 per
-         *     webhook per hour (429 `RATE_LIMITED` with `Retry-After`).
+         * @description Available once the delivery log is on for your account; until then this route is 404.
+         *
+         *     Starts a fresh round of attempts, on the usual retry schedule, for the same delivery. Your
+         *     receiver gets the same `webhook-id` and the same body, signed with the current secrets. No
+         *     request body. `Location` names the delivery.
+         *
+         *     409 `CONFLICT` when the delivery is still `waiting` or `sending`, when its body was cleared
+         *     after 30 days, or when the webhook is switched off or no longer sends this event. At most 30
+         *     resends a webhook an hour (429 `RATE_LIMITED`, with `Retry-After`). Needs the `calls:write` scope: reseller admins, customer admins, and location admins for their own locations. Frontline and reseller support logins get 403. Audited.
          *
          */
         post: operations["resendWebhookDelivery"];
@@ -8246,7 +8320,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Created. `Location` points to the webhook. */
+            /** @description Created. `Location` names the webhook; `Cache-Control` is `no-store`. */
             201: {
                 headers: {
                     [name: string]: unknown;
@@ -8373,7 +8447,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The secrets, newest first. */
+            /** @description The active secrets, newest first. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -8401,7 +8475,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Created. `Location` points to the secret. */
+            /** @description Created. `Cache-Control` is `no-store`. */
             201: {
                 headers: {
                     [name: string]: unknown;
@@ -8430,7 +8504,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The secret with its value. */
+            /** @description The secret. `Cache-Control` is `no-store`. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -8458,7 +8532,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The outcome. */
+            /** @description The outcome of the test. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -8478,6 +8552,7 @@ export interface operations {
     listWebhookDeliveries: {
         parameters: {
             query?: {
+                /** @description Only deliveries in this status. */
                 status?: components["schemas"]["DeliveryStatus"];
                 /** @description Opaque `next_cursor` from the previous page. URL-encode it (it can contain `+`, `/` and `=`). A malformed cursor returns 400. */
                 cursor?: components["parameters"]["cursor"];
@@ -8552,7 +8627,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Accepted. `Location` points to the delivery. */
+            /** @description Accepted. The delivery is waiting for its first attempt of the new round. */
             202: {
                 headers: {
                     [name: string]: unknown;

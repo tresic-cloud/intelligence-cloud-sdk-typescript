@@ -313,7 +313,7 @@ export function makeWebhooks(c: Core) {
      * @deprecated Use `testWebhook`.
      */
     testAfterCallWebhook: (locationId: string): Promise<ResponseOf<"testAfterCallWebhook">> => c.call("testAfterCallWebhook", [locationId], {  }),
-    /** List the location's webhooks. `GET /locations/{locationId}/webhooks` */
+    /** List a location's webhooks. `GET /locations/{locationId}/webhooks` */
     listLocationWebhooks: (locationId: string): Promise<ResponseOf<"listLocationWebhooks">> => c.call("listLocationWebhooks", [locationId], {  }),
     /** Create a location webhook. `POST /locations/{locationId}/webhooks` */
     createLocationWebhook: (locationId: string, body: BodyOf<"createLocationWebhook">): Promise<ResponseOf<"createLocationWebhook">> => c.call("createLocationWebhook", [locationId], { body }),
@@ -325,9 +325,9 @@ export function makeWebhooks(c: Core) {
     deleteWebhook: (webhookId: string): Promise<ResponseOf<"deleteWebhook">> => c.call("deleteWebhook", [webhookId], {  }),
     /** List a webhook's signing secrets. `GET /webhooks/{webhookId}/signing-secrets` */
     listWebhookSigningSecrets: (webhookId: string): Promise<ResponseOf<"listWebhookSigningSecrets">> => c.call("listWebhookSigningSecrets", [webhookId], {  }),
-    /** Replace a webhook's signing secret. `POST /webhooks/{webhookId}/signing-secrets` */
+    /** Create a new signing secret. `POST /webhooks/{webhookId}/signing-secrets` */
     createWebhookSigningSecret: (webhookId: string): Promise<ResponseOf<"createWebhookSigningSecret">> => c.call("createWebhookSigningSecret", [webhookId], {  }),
-    /** View a signing secret. `GET /webhooks/{webhookId}/signing-secrets/{secretId}` */
+    /** Read a signing secret. `GET /webhooks/{webhookId}/signing-secrets/{secretId}` */
     getWebhookSigningSecret: (webhookId: string, secretId: string): Promise<ResponseOf<"getWebhookSigningSecret">> => c.call("getWebhookSigningSecret", [webhookId, secretId], {  }),
     /** Send a test event. `POST /webhooks/{webhookId}/test-deliveries` */
     testWebhook: (webhookId: string): Promise<ResponseOf<"testWebhook">> => c.call("testWebhook", [webhookId], {  }),
@@ -335,7 +335,7 @@ export function makeWebhooks(c: Core) {
     listWebhookDeliveries: (webhookId: string, query: QueryOf<"listWebhookDeliveries"> = {}): Promise<Page<ItemOf<"listWebhookDeliveries">, ResponseOf<"listWebhookDeliveries">>> => c.page("listWebhookDeliveries", [webhookId], { query }),
     /** Every row of `GET /webhooks/{webhookId}/deliveries`, following cursors with limit=100. */
     iterWebhookDeliveries: (webhookId: string, query: Omit<QueryOf<"listWebhookDeliveries">, "cursor"> & { maxItems?: number } = {}): AsyncGenerator<ItemOf<"listWebhookDeliveries">> => c.iterate("listWebhookDeliveries", [webhookId], query),
-    /** Read a delivery. `GET /webhooks/{webhookId}/deliveries/{deliveryId}` */
+    /** Read a delivery and its attempts. `GET /webhooks/{webhookId}/deliveries/{deliveryId}` */
     getWebhookDelivery: (webhookId: string, deliveryId: string): Promise<ResponseOf<"getWebhookDelivery">> => c.call("getWebhookDelivery", [webhookId, deliveryId], {  }),
     /** Resend a delivery. `POST /webhooks/{webhookId}/deliveries/{deliveryId}/attempts` */
     resendWebhookDelivery: (webhookId: string, deliveryId: string): Promise<ResponseOf<"resendWebhookDelivery">> => c.call("resendWebhookDelivery", [webhookId, deliveryId], {  }),

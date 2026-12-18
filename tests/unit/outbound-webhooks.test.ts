@@ -312,4 +312,31 @@ describe("the After Call routes are deprecated", () => {
       "listWebhookDeliveries", "getWebhookDelivery", "resendWebhookDelivery",
     ]) expect(OPERATIONS, id).toHaveProperty(id);
   });
+
+  // The published spec (docs IDB-3483): reseller admins, customer admins and location admins for their own
+  // locations may use every webhook route; frontline and reseller support logins get 403.
+  it("the operation table and types carry the published summaries and who may call each route", () => {
+    const published: Record<string, string> = {
+      listLocationWebhooks: "List a location's webhooks",
+      createLocationWebhook: "Create a location webhook",
+      getWebhook: "Read a webhook",
+      updateWebhook: "Change a webhook",
+      deleteWebhook: "Delete a webhook",
+      listWebhookSigningSecrets: "List a webhook's signing secrets",
+      createWebhookSigningSecret: "Create a new signing secret",
+      getWebhookSigningSecret: "Read a signing secret",
+      testWebhook: "Send a test event",
+      listWebhookDeliveries: "List a webhook's deliveries",
+      getWebhookDelivery: "Read a delivery and its attempts",
+      resendWebhookDelivery: "Resend a delivery",
+    };
+    const ops = OPERATIONS as unknown as Record<string, { summary: string; role: string | null }>;
+    for (const [id, summary] of Object.entries(published)) {
+      expect(ops[id]!.summary, id).toBe(summary);
+      expect(ops[id]!.role, id).toBe("reseller_admin");
+    }
+    const types = readFileSync(new URL("../../src/generated/openapi.ts", import.meta.url), "utf8");
+    expect(types.split("reseller admins, customer admins, and location admins").length - 1).toBe(12);
+    expect(types).not.toContain("Needs `calls:write`; frontline logins get 403");
+  });
 });
