@@ -3,7 +3,7 @@
 `@intelligence-cloud/sdk` 0.4.0 (changes: `CHANGELOG.md`). The partner API for Node.js 20+ and Next.js server code (route handlers, server actions).
 
 - **Customers** (a reseller admin API key): the account layer, `client.accounts`, creates and maintains a customer on Base User and Base Manager licenses, beside one method per API operation (companies, locations, users, products, connectors, First Alert rules, Insights Hub).
-- **Conversations** (a user's own login): the conversation layer, `client.conversations`, gives a signed-in person their own calls, tasks and alerts; `client.intelligence` reads calls, transcripts, recording links, alerts, tasks and insights; and the After Call and First Alert webhooks.
+- **Conversations** (a frontline user's own API key): the conversation layer, `client.conversations`, gives a signed-in person their own calls, tasks and alerts; `client.intelligence` reads calls, transcripts, recording links, alerts, tasks and insights; and the After Call and First Alert webhooks.
 
 Zero runtime dependencies (uses the global `fetch`). ESM and CommonJS builds with full types.
 
@@ -35,30 +35,42 @@ To rebuild from source: `npm install && npm run build && npm pack` in the SDK fo
 
 ## Credentials
 
-Customer and user management signs in with an **API key**. To get a key, email support@tresic.cloud.
+Every client signs in with an **API key**. A reseller admin's key manages customers and users; to get one, email support@tresic.cloud. A frontline user's own key reads that person's conversation data; they create it themselves on the web app's API Keys page (see "A frontline user's own key").
 
 ```ts
 const admin = new Client({ apiKey: process.env.IC_API_KEY! });
 const same = new Client();   // with no credentials, the key is read from IC_API_KEY
+const data = new Client({ apiKey: process.env.IC_USER_API_KEY! });   // a frontline user's own key
 ```
 
 - The key is sent as `Authorization: Bearer <key>` on every request. There is no sign-in call, no token and no renewal.
-- A key acts as the user it belongs to, with that user's permissions. The account helpers need a full-access reseller admin key. A key stops working when it expires, when it is revoked, or when its user is deactivated.
+- A key acts as the user it belongs to, with that user's permissions. The account helpers need a full-access reseller admin key. Conversation reads need a frontline user's key: admin and reseller keys get no conversation data. A key stops working when it expires, when it is revoked, or when its user is deactivated.
 - The SDK checks the key's shape and checksum before sending anything; a key that fails (a pasted newline, a missing character) throws `InvalidRequestError`, which never contains the key.
 - A request with a key that cannot be used throws `AuthError` with `code: "API_KEY_INVALID"`. It is final: the SDK does not retry it. Ask for a new key.
 - Some requests are not available with an API key: sign-in, the MFA settings (`mfa_enforced` on `updateCompany`, and `getCompaniesMfaSummary`), the product list and the connector types. They throw `ApiKeyNotAllowedError`; `operation` names the request (`"PATCH /companies/{companyId}"`). The client throws it before sending for sign-in and the MFA settings, which no key will ever make; the product and connector-type lists are sent, so they work once the platform opens them to keys. `CustomerSpec.mfaOff` throws it before anything is sent. `logout()` throws `InvalidRequestError`.
 - Keep the key in a secrets manager. Never put it in source code, a repository, a ticket, chat or email. The SDK removes keys from every error message it produces. `client.authMethod` says how a client signs in; the key itself is never exposed.
 
-**Email and password sign-in is deprecated** and will be retired on 31 March 2027. It still works in 0.4.1, and the client emits one `DeprecationWarning` (`IC_PASSWORD_SIGN_IN`) per process. Conversation reads (`client.conversations`, `client.intelligence`) still sign in with a frontline user's email and password until API keys for conversation data are available. Use either `apiKey` or `email` and `password`, never both.
+**Email and password sign-in is deprecated** and will be retired on 31 March 2027. It still works, and the client emits one `DeprecationWarning` (`IC_PASSWORD_SIGN_IN`) per process. Conversation reads (`client.conversations`, `client.intelligence`) work with a frontline user's own API key; a frontline user's email and password also still work for them until that date. Use either `apiKey` or `email` and `password`, never both.
 
 Use one client per credential:
 
 | Client | Credential | For |
 |---|---|---|
 | Admin (`IC_API_KEY` in the examples) | a full-access reseller admin API key | `client.accounts`, `client.companies`, `client.users`, … |
-| Data (`IC_USER_EMAIL`, `IC_USER_PASSWORD` in the examples) | a frontline login (`frontline_user`), a person's own or an integration user mapped to the lines you need; email and password, deprecated | `client.conversations` and `client.intelligence` (calls, alerts, tasks, insights) |
+| Data (`IC_USER_API_KEY` in the examples) | a frontline user's (`frontline_user`) own API key: a person's own, or an integration user's mapped to the lines you need. Their email and password (`IC_USER_EMAIL`, `IC_USER_PASSWORD`) still work, deprecated | `client.conversations` and `client.intelligence` (calls, alerts, tasks, insights) |
 
-Admin logins get empty lists from the conversation-data endpoints by design. The intelligence helpers check the role once and throw `FrontlineRequiredError` instead of returning nothing; `client.conversations` throws `WrongLoginError`, and `client.accounts` throws it for a user login.
+Admin logins and admin or reseller keys get empty lists from the conversation-data endpoints by design. The intelligence helpers check the role once and throw `FrontlineRequiredError` instead of returning nothing; `client.conversations` throws `WrongLoginError`, and `client.accounts` throws it for a user login.
+
+### A frontline user's own key
+
+- A frontline user (`frontline_user`) can create their own personal API key on the web app's API Keys page. It acts exactly as that person does with their password, conversation data included: calls, transcripts, tasks, alerts and Insights.
+- A full-access key carries everything that person may do. A restricted key carries only the permission groups chosen when it was made; the groups a frontline user can choose come from what that user may do (today "Read calls and conversations" and "Read alerts").
+- Creating a key needs a signed-in session. From 31 March 2027 a session works only in the web app.
+- An integration user is a frontline user too: sign in to the web app as the integration user, create its key on the API Keys page, and give that key to your integration in place of the password.
+- Admin and reseller keys still get no conversation data, as before.
+- Nothing changes in the SDK: `new Client({ apiKey })` with a frontline user's key works with `client.conversations` and `client.intelligence`, and their role check passes.
+
+### Client options
 
 ```ts
 const ic = new Client({
@@ -117,7 +129,7 @@ The samples in this README use top-level `await`. That needs an ES module projec
 const { Client } = require("@intelligence-cloud/sdk");
 
 async function main() {
-  const ic = new Client({ email: process.env.IC_USER_EMAIL, password: process.env.IC_USER_PASSWORD });
+  const ic = new Client({ apiKey: process.env.IC_USER_API_KEY });   // a frontline user's own key
   await ic.requireFrontline();
   // ... the rest of the sample
 }
@@ -127,7 +139,7 @@ main().catch((e) => { console.error(e); process.exit(1); });
 ```ts
 import { Client } from "@intelligence-cloud/sdk";
 
-const ic = new Client({ email: process.env.IC_USER_EMAIL!, password: process.env.IC_USER_PASSWORD! });
+const ic = new Client({ apiKey: process.env.IC_USER_API_KEY! });   // a frontline user's own key
 await ic.requireFrontline();
 
 const since = new Date(Date.now() - 24 * 3600 * 1000);
@@ -300,7 +312,6 @@ const customer = await admin.accounts.createCustomer({
   team: { name: "Riverbend - Main", street: "1 River Rd", city: "Springfield", state: "IL", country: "US", zipcode: "62701", vertical: "<vertical id or key>" },
   connector: phoneSystem,                    // used for the team and for Management
   alerts: { customerThreat: { phrases: threatPhrases }, upsetCustomer: { phrases: upsetPhrases } },
-  mfaOff: true,                              // the company has an integration user
 });
 const team = customer.teams[0]!;
 
@@ -332,7 +343,7 @@ Optional settings go in one options object as the last argument; names are the c
 | `setConnector(customer, connector, { team? })` | Attaches a phone system to the named team, or the first team and Management; refuses where an active one exists | `Team[]` |
 | `addBaseUser(customer, person, { team, line, invite? })` | After Call, their line on the team's connector, First Alert and Insights Hub lists and the team's managers | `Member` |
 | `addBaseManager(customer, person, { teams, line?, companyReports?, invite? })` | All three products on each team and Management, own line at Management, the teams' lines and groups; `companyReports: true` adds the company-wide reports group | `Member` |
-| `addIntegrationUser(customer, person, { invite? })` | A data-reading user across every team: password sign-in, tagged `department: "integration"`, every line | `Member` |
+| `addIntegrationUser(customer, person, { invite? })` | A data-reading user across every team: password sign-in to the web app, where it creates its own API key on the API Keys page for your integration; tagged `department: "integration"`, every line | `Member` |
 | `changeLicense(customer, userId, to, { teams?, line? })` | `"base_manager"` or `"base_user"`, moving their own line between the team and Management | `Member` |
 | `moveUser(customer, userId, { fromTeam, toTeam })` | Moves a Base User's membership and line, or swaps one of a manager's teams; call history stays with the old team | `Member` |
 | `changeLine(customer, userId, old, new)` | A Base User's line: their mapping and the team's lists (a line another Base User still holds stays listed). A manager's own line at Management only | `Member` |
@@ -362,10 +373,10 @@ A customer built with 0.1.x is not converted: `getCustomer` lists what its layou
 
 ## Conversation layer: `client.conversations` (user login)
 
-Sign in as the person. The platform decides what each call returns: a Base User gets their own calls, a Base Manager their teams'.
+Use the person's own API key (or, deprecated, their email and password). The platform decides what each call returns: a Base User gets their own calls, a Base Manager their teams'.
 
 ```ts
-const me = new Client({ email: process.env.IC_USER_EMAIL!, password: process.env.IC_USER_PASSWORD! });
+const me = new Client({ apiKey: process.env.IC_USER_API_KEY! });   // the person's own key
 
 for (const brief of await me.conversations.calls()) {       // today, newest first
   console.log(String(brief));                                // CallBrief(id='…', when='…'): no content
@@ -569,7 +580,8 @@ export async function testResumesAfterAStop() {
 | `FakeAPI` | Does |
 |---|---|
 | `new FakeAPI({ connectorOutcome = "active", role = "admin", strict = true })` | A new, empty fake |
-| `client({ role?, asUser?, apiKey?, ...clientOptions })` | A real `Client` (role "admin" or "user"); waits do not sleep unless you pass `sleep`. `fetch` is refused. `apiKey`: a client that signs in with an API key (`FAKE_API_KEY`, or any key with a valid shape and checksum) and acts as the reseller admin; the fake refuses what the platform refuses for a key (`ApiKeyNotAllowedError`), and `FAKE_REVOKED_API_KEY` answers 401 `API_KEY_INVALID`. Clients the fake builds with an email and password emit no deprecation warning. `asUser` (role "user"): the id or email of a seeded person, so their calls, alerts, tasks and Insights Hub access follow their license and teams; clients for the same person share that login's sessions |
+| `client({ role?, asUser?, apiKey?, ...clientOptions })` | A real `Client` (role "admin" or "user"); waits do not sleep unless you pass `sleep`. `fetch` is refused. `apiKey`: a client that signs in with an API key (`FAKE_API_KEY`, `newApiKey()`, or any key with a valid shape and checksum). With no role, or role "admin", it acts as the reseller admin, whatever role the fake was given. With role "user" it is a frontline user's own key and acts exactly as that person, conversation data included; add `asUser` for a seeded person (`asUser` without role "user" throws). Deactivating that person, or their company, revokes the key for good, as on the platform: it answers 401 `API_KEY_INVALID`, and reactivating does not bring it back. One key belongs to one login: giving it to another throws `InvalidRequestError`. The fake refuses what the platform refuses for any key (`ApiKeyNotAllowedError`), and `FAKE_REVOKED_API_KEY` answers 401 `API_KEY_INVALID`. Clients the fake builds with an email and password emit no deprecation warning. `asUser` (role "user"): the id or email of a seeded person, so their calls, alerts, tasks and Insights Hub access follow their license and teams; clients for the same person share that login's sessions |
+| `newApiKey()` | A new fictional API key with a valid shape and checksum, for a second login: `client({ apiKey: api.newApiKey(), role: "user", asUser })` |
 | `await seedCustomer({ teams = 1, people = true })` | Riverbend Auto Group through the account layer: teams, Management, two Base Users per team, one manager. Returns `SeededCustomer` (`customer`, `companyId`, `baseUsers`, `managers`, `people`: `SeededPerson` with `userId`, `email`, `license`, `teams`, `lines`) |
 | `seedCalls(n = 3, { locationId, day, alerts = true, tasks = true, recording = false, topics = false })` | Fictional calls with details, tasks and alerts (555-01xx numbers), each reaching a seeded Base User's line in turn. `recording: true` adds a recording link (example.com, expires in two hours); `topics: true` fills topic volumes and rising topics. Returns the call ids, newest first |
 | `connectorOutcome` | `"active"`, `"connected"`, `"error"` or `"stuck"` (never settles) for connection attempts made after it is set (a connector created or restarted later); it does not change connectors already waiting |
@@ -684,13 +696,13 @@ The examples are in the source download and the source repository, not in the np
 
 | File | Shows | Sign-in |
 |---|---|---|
-| `examples/node/basic.mjs` | Sign in, count calls, read one | user |
+| `examples/node/basic.mjs` | Sign in, count calls, read one | user (a frontline user's own key) |
 | `examples/node/create-customer.mjs` | Create a customer, add a Base User and a Base Manager, switch the alerts on (dry run unless `--apply`; phrase lists from the files in `IC_THREAT_PHRASES_FILE` and `IC_UPSET_PHRASES_FILE`, optional) | administrator |
-| `examples/node/my-day.mjs` | A person's day: today's call briefs, open tasks and alerts, with masked numbers and no content in logs | user (the person's own login) |
+| `examples/node/my-day.mjs` | A person's day: today's call briefs, open tasks and alerts, with masked numbers and no content in logs | user (the person's own key) |
 | `examples/nextjs` | An After Call and a First Alert receiver (parse, check, upsert, remember, respond) and a calls page | user (worker) |
 | `examples/after-call-sample.json` | A sample After Call event for local tests | none |
 
-Administrator examples read `IC_API_KEY`; the others read `IC_USER_EMAIL` and `IC_USER_PASSWORD`.
+Administrator examples read `IC_API_KEY`. The others read `IC_USER_API_KEY`, a frontline user's own key; without it they read `IC_USER_EMAIL` and `IC_USER_PASSWORD` (deprecated).
 
 ## Secrets
 

@@ -1,10 +1,14 @@
-// A person's day: today's call briefs, open tasks and alerts. Use the person's own login.
-//   IC_USER_EMAIL=... IC_USER_PASSWORD=... node examples/node/my-day.mjs
+// A person's day: today's call briefs, open tasks and alerts. Use the person's own API key.
+//   IC_USER_API_KEY=... node examples/node/my-day.mjs
+// Without IC_USER_API_KEY it signs in with IC_USER_EMAIL and IC_USER_PASSWORD (deprecated; retired 31 March 2027).
 // Caller numbers are masked to their last four digits and a brief prints only its id and time.
 // Nothing is logged beyond ids, counts and times; keep summaries, names and numbers out of your own logs too.
 import { Client, WrongLoginError } from "../../dist/index.js";
 
-const me = new Client({ email: process.env.IC_USER_EMAIL, password: process.env.IC_USER_PASSWORD, userAgent: "my-day/1.0" });
+const userAgent = "my-day/1.0";
+const me = process.env.IC_USER_API_KEY
+  ? new Client({ apiKey: process.env.IC_USER_API_KEY, userAgent })
+  : new Client({ email: process.env.IC_USER_EMAIL, password: process.env.IC_USER_PASSWORD, userAgent });
 
 try {
   const teams = await me.conversations.teams();
