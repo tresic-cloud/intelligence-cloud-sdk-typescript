@@ -391,7 +391,11 @@ export class Intelligence {
   }
 
   // ------------------------------------------------------------------ webhook configuration
-  /** The location's After Call webhook, or null when none is set. */
+  /**
+   * The location's After Call webhook, or null when none is set.
+   * @deprecated Use `client.webhooks.listLocationWebhooks(locationId)` (or `getWebhook(webhookId)`): the outbound
+   * webhook routes, with signing secrets and a delivery log. The route answers until at least 5 April 2027 (its `Sunset` date).
+   */
   async getAfterCallWebhook(locationId: string): Promise<AfterCallWebhook | null> {
     return ((await this.c.webhooks.getAfterCallWebhook(locationId)).data ?? null) as AfterCallWebhook | null;
   }
@@ -399,6 +403,8 @@ export class Intelligence {
   /**
    * Set the location's After Call webhook (HTTPS). It receives every call at the location,
    * whatever users' number mappings say. `enabled: false` pauses it (there is no delete).
+   * @deprecated Use `client.webhooks.createLocationWebhook(locationId, { url, events: ["end_of_call_summary"] })`, and
+   * `updateWebhook(webhookId, ...)` to change or pause it. The route answers until at least 5 April 2027 (its `Sunset` date).
    */
   async setAfterCallWebhook(locationId: string, url: string, enabled = true): Promise<AfterCallWebhook> {
     pathArg(locationId, "locationId");
@@ -407,7 +413,10 @@ export class Intelligence {
     return (r.data ?? {}) as AfterCallWebhook;
   }
 
-  /** Send the test event to the saved URL. Returns only whether your endpoint answered 2xx, and its status. */
+  /**
+   * Send the test event to the saved URL. Returns only whether your endpoint answered 2xx, and its status.
+   * @deprecated Use `client.webhooks.testWebhook(webhookId)`, which sends a signed test event. The route answers until at least 5 April 2027 (its `Sunset` date).
+   */
   async testAfterCallWebhook(
     locationId: string,
   ): Promise<WebhookTestResult> {

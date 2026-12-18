@@ -24,7 +24,7 @@ import { MemoryTokenStore, type TokenStore, type Tokens } from "./tokens.js";
 import { isApiKey, refusedWithKey } from "./apikey.js";
 
 export const DEFAULT_BASE_URL = "https://app.intelligence.cloud/api/v1";
-export const SDK_VERSION = "0.4.1";
+export const SDK_VERSION = "0.5.0";
 
 /** How a client signs in: with an API key, or with an email and password (deprecated). */
 export type AuthMethod = "api_key" | "password";
@@ -135,7 +135,7 @@ export interface ClientOptions {
    * alerts, tasks, insights) are always reduced to the documented fields.
    */
   keepUnknownFields?: boolean;
-  /** Sent as `User-Agent`. Default `intelligence-cloud-sdk-typescript/0.4.1`. */
+  /** Sent as `User-Agent`. Default `intelligence-cloud-sdk-typescript/0.5.0`. */
   userAgent?: string;
   /** A `fetch` implementation. Default: the global `fetch` (Node 20+, Next.js). Keep certificate verification on in any client you pass. */
   fetch?: typeof fetch;
@@ -578,8 +578,8 @@ export class Core {
 
   /**
    * Send with the retry policy (README "Retries"). Network failures and 5xx are retried up to
-   * `maxRetries` with backoff for idempotent requests (reads, updates, deletes, user create with its
-   * idempotency key) and for sign-in and token renewal (`retryFailures`; renewal retries a network
+   * `maxRetries` with backoff for idempotent requests (reads, updates, deletes, user create and
+   * signing-secret create with their idempotency key) and for sign-in and token renewal (`retryFailures`; renewal retries a network
    * failure only when the request never left, `onlyUnsent`, so a refresh token is never sent twice).
    * 429 honours Retry-After up to 60 seconds; a longer one is returned at once. The deadline caps the
    * whole call, sign-in and renewal included.
@@ -744,7 +744,7 @@ export class Core {
       case res.status === 404:
         return new NotFoundError(res.status, code, message, extra);
       case res.status === 409:
-        return new ConflictError(res.status, code, message, { ...extra, extensions });
+        return new ConflictError(res.status, code, message, { ...extra, extensions, location: res.headers.get("location") });
       case res.status === 400 || res.status === 422:
         return new ValidationError(res.status, code, message, extra);
       case res.status === 429:
