@@ -362,6 +362,35 @@ describe("the fake and a frontline user's own key", () => {
     expect(franIds).not.toEqual(finnIds);
   });
 
+  it("a deactivated person's key answers 401 API_KEY_INVALID on the next call", async () => {
+    const { api, s } = await seeded();
+    const person = s.people.find((p) => p.email === "base.user11@example.com")!;
+    const c = api.client({ apiKey: api.newApiKey(), role: "user", asUser: person.email });
+    expect((await c.conversations.calls()).length).toBe(2);
+    await api.client({ apiKey: FAKE_API_KEY }).users.deactivateCompanyUser(s.companyId, person.userId);
+    const err = await c.conversations.calls().catch((e) => e);
+    expect(err).toBeInstanceOf(AuthError);
+    expect(err.code).toBe("API_KEY_INVALID");
+    expect(api.requests.at(-1)!.answer).toBe(401);
+    // another person's key and the admin key keep working
+    const other = api.client({ apiKey: api.newApiKey(), role: "user", asUser: "base.user12@example.com" });
+    expect((await other.conversations.calls()).length).toBe(2);
+    expect((await api.client({ apiKey: FAKE_API_KEY }).account.getMe()).data).toMatchObject({ role: "reseller_admin" });
+  });
+
+  it("the wrong-login messages point to the person's own API key", () => {
+    expect(new WrongLoginError("reseller_admin", "user").message).toBe(
+      'This login has role "reseller_admin". Conversation helpers need a user login: the person\'s own API key (the person whose calls, tasks and alerts you want), or their sign-in.',
+    );
+    expect(new FrontlineRequiredError("customer_admin").message).toBe(
+      'This login has role "customer_admin". Conversation data (calls, alerts, tasks, insights) needs a frontline_user login, such as that person\'s own API key; admin logins get empty lists.',
+    );
+    // the account-helper message is unchanged
+    expect(new WrongLoginError("frontline_user", "admin").message).toBe(
+      'This login has role "frontline_user". Account helpers need an administrator login: create the client with an administrator\'s email and password.',
+    );
+  });
+
   it("an admin key still gets no conversation data", async () => {
     const { api } = await seeded();
     const admin = api.client({ apiKey: FAKE_API_KEY });
