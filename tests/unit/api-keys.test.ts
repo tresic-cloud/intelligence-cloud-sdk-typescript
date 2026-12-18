@@ -350,10 +350,12 @@ describe("the fake and a frontline user's own key", () => {
     const { api } = await seeded();
     const fran = api.client({ apiKey: api.newApiKey(), role: "user", asUser: "base.user11@example.com" });
     const finn = api.client({ apiKey: api.newApiKey(), role: "user", asUser: "base.user12@example.com" });
-    const franIds = (await fran.conversations.calls()).map((b) => b.id);
-    const finnIds = (await finn.conversations.calls()).map((b) => b.id);
-    expect(franIds.length).toBe(1);
-    expect(finnIds.length).toBe(1);
+    const ids = async (c: Client) => (await c.conversations.calls()).map((b) => b.id).sort();
+    const franIds = await ids(fran);
+    const finnIds = await ids(finn);
+    expect(franIds.length).toBe(2);
+    expect(franIds).toEqual(await ids(api.client({ role: "user", asUser: "base.user11@example.com" })));
+    expect(finnIds).toEqual(await ids(api.client({ role: "user", asUser: "base.user12@example.com" })));
     expect(franIds).not.toEqual(finnIds);
   });
 
