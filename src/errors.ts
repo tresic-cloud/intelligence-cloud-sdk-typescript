@@ -251,7 +251,8 @@ export class AccountError<T = AccountResult> extends IntelligenceCloudError {
 
 /**
  * The helper needs the other kind of login. Account helpers (`client.accounts`) need an administrator
- * login; conversation helpers (`client.conversations`) need the person's own user login.
+ * login; conversation helpers (`client.conversations`) need the person's own user login: their own API key, or
+ * (deprecated) their email and password. Admin and reseller keys get no conversation data.
  */
 export class WrongLoginError extends IntelligenceCloudError {
   readonly role: string | null;

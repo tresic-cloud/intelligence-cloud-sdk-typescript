@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### What changed for callers
+
+A frontline user can now own an API key (IC story IDB-3397). The key acts exactly as that person, conversation data included.
+
+- **Conversation reads work with a frontline user's own API key.** `new Client({ apiKey })` with a frontline user's key works with `client.conversations` and `client.intelligence` (calls, transcripts, tasks, alerts, Insights); their role check passes. No code change was needed: the role check reads the key's role from `/me`. Admin and reseller keys still get no conversation data (`WrongLoginError`, `FrontlineRequiredError`).
+- **Testing module.** `FakeAPI.client({ apiKey, role: "user", asUser? })` builds a frontline user's key client: it acts as that seeded person, or as a frontline login with no `asUser`, with no sign-in. A key with no role (or role "admin") is still the reseller admin, whatever role the fake was given. New `api.newApiKey()` gives a second login its own key; one key belongs to one login, and giving it to another throws `InvalidRequestError`. A valid key the fake never gave to a login still acts as the reseller admin.
+- README, examples and doc comments: conversation reads use a frontline user's own key (`IC_USER_API_KEY` in the examples); a frontline user creates it in the web app while signed in, and an integration user creates its own the same way. Email and password still work, deprecated, until 31 March 2027. The README customer sample no longer passes `mfaOff: true`, which an API key refuses.
+
 ## 0.4.1 (2026-12-12)
 
 ### What changed for callers

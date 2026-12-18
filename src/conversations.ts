@@ -1,7 +1,8 @@
 // The conversation layer: what a signed-in person does with their own calls, tasks and alerts.
 //
-// Sign in as the person (a user login). The platform decides what each call returns: a Base User gets
-// their own calls, a Base Manager their teams'. An administrator login throws WrongLoginError.
+// Sign in as the person (a user login): their own API key, or their email and password (deprecated). The
+// platform decides what each call returns: a Base User gets their own calls, a Base Manager their teams'.
+// An administrator login, or an admin or reseller key, throws WrongLoginError.
 //
 // Careful defaults: caller numbers are shown as their last four digits unless the client was created
 // with `maskNumbers: false`; windows are at most 31 days; lists are capped (`limit`); the printed form

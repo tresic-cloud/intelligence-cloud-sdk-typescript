@@ -92,6 +92,7 @@ function uniq<T>(xs: Iterable<T>): T[] {
  *   read helpers `client.intelligence.searchCalls(…)`, also on the client itself.
  *
  *     const ic = new Client({ apiKey: process.env.IC_API_KEY! });   // or new Client(): reads IC_API_KEY
+ *     const me = new Client({ apiKey: process.env.IC_USER_API_KEY! });   // a frontline user's own key: their conversation data
  *
  * Signing in with an email and password still works and is deprecated: it is retired on 31 March 2027.
  */
@@ -116,7 +117,7 @@ export class Client {
   readonly tasks;
   readonly insights;
   readonly webhooks;
-  /** Conversation intelligence helpers (frontline credentials). */
+  /** Conversation intelligence helpers (frontline credentials: a frontline user's own API key, or their email and password, deprecated). */
   readonly intelligence: Intelligence;
   /** Create and maintain customers: teams, people, lines, alerts (administrator login). */
   readonly accounts: Accounts;
