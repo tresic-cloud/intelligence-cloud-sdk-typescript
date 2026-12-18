@@ -1,6 +1,6 @@
 // Plain Node 20+ example. Run from the SDK folder after `npm run build`:
 //   IC_USER_API_KEY=... node examples/node/basic.mjs
-// Use a frontline user's own API key: an integration user's, made in the web app while signed in as that user.
+// Use a frontline user's own API key: an integration user's, made on the web app's API Keys page while signed in as that user.
 // Without IC_USER_API_KEY it signs in with IC_USER_EMAIL and IC_USER_PASSWORD (deprecated; retired 31 March 2027).
 // Prints counts, not call content.
 import { Client, FrontlineRequiredError } from "../../dist/index.js";

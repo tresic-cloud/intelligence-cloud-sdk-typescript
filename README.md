@@ -35,7 +35,7 @@ To rebuild from source: `npm install && npm run build && npm pack` in the SDK fo
 
 ## Credentials
 
-Every client signs in with an **API key**. A reseller admin's key manages customers and users; to get one, email support@tresic.cloud. A frontline user's own key reads that person's conversation data; they create it themselves (see "A frontline user's own key").
+Every client signs in with an **API key**. A reseller admin's key manages customers and users; to get one, email support@tresic.cloud. A frontline user's own key reads that person's conversation data; they create it themselves on the web app's API Keys page (see "A frontline user's own key").
 
 ```ts
 const admin = new Client({ apiKey: process.env.IC_API_KEY! });
@@ -63,10 +63,10 @@ Admin logins and admin or reseller keys get empty lists from the conversation-da
 
 ### A frontline user's own key
 
-- A frontline user (`frontline_user`) can create their own personal API key in the web app. It acts exactly as that person does with their password, conversation data included: calls, transcripts, tasks, alerts and Insights.
+- A frontline user (`frontline_user`) can create their own personal API key on the web app's API Keys page. It acts exactly as that person does with their password, conversation data included: calls, transcripts, tasks, alerts and Insights.
 - A full-access key carries everything that person may do. A restricted key carries only the permission groups chosen when it was made; the groups a frontline user can choose come from what that user may do (today "Read calls and conversations" and "Read alerts").
 - Creating a key needs a signed-in session. From 31 March 2027 a session works only in the web app.
-- An integration user is a frontline user too: sign in to the web app as the integration user, create its key there, and give that key to your integration in place of the password.
+- An integration user is a frontline user too: sign in to the web app as the integration user, create its key on the API Keys page, and give that key to your integration in place of the password.
 - Admin and reseller keys still get no conversation data, as before.
 - Nothing changes in the SDK: `new Client({ apiKey })` with a frontline user's key works with `client.conversations` and `client.intelligence`, and their role check passes.
 
@@ -343,7 +343,7 @@ Optional settings go in one options object as the last argument; names are the c
 | `setConnector(customer, connector, { team? })` | Attaches a phone system to the named team, or the first team and Management; refuses where an active one exists | `Team[]` |
 | `addBaseUser(customer, person, { team, line, invite? })` | After Call, their line on the team's connector, First Alert and Insights Hub lists and the team's managers | `Member` |
 | `addBaseManager(customer, person, { teams, line?, companyReports?, invite? })` | All three products on each team and Management, own line at Management, the teams' lines and groups; `companyReports: true` adds the company-wide reports group | `Member` |
-| `addIntegrationUser(customer, person, { invite? })` | A data-reading user across every team: password sign-in to the web app, where it creates its own API key for your integration; tagged `department: "integration"`, every line | `Member` |
+| `addIntegrationUser(customer, person, { invite? })` | A data-reading user across every team: password sign-in to the web app, where it creates its own API key on the API Keys page for your integration; tagged `department: "integration"`, every line | `Member` |
 | `changeLicense(customer, userId, to, { teams?, line? })` | `"base_manager"` or `"base_user"`, moving their own line between the team and Management | `Member` |
 | `moveUser(customer, userId, { fromTeam, toTeam })` | Moves a Base User's membership and line, or swaps one of a manager's teams; call history stays with the old team | `Member` |
 | `changeLine(customer, userId, old, new)` | A Base User's line: their mapping and the team's lists (a line another Base User still holds stays listed). A manager's own line at Management only | `Member` |
