@@ -358,7 +358,8 @@ export class FakeAPI {
    * with an API key instead (`FAKE_API_KEY`, `newApiKey()`, or any key with a valid shape and checksum). With no
    * role (or "admin") the key acts as the fake's reseller admin, whatever role the fake was given. With role
    * "user" it is a frontline user's own key and acts exactly as that person does with a password, conversation
-   * data included; add `asUser` for a seeded person. A key belongs to one login: giving it to another throws
+   * data included; add `asUser` for a seeded person, and once that person is deactivated the key answers 401
+   * API_KEY_INVALID. A key belongs to one login: giving it to another throws
    * `InvalidRequestError`. The fake refuses what the platform refuses for any key (403 API_KEY_NOT_ALLOWED).
    * Other options go to Client, for example `maskNumbers: false`.
    * Waits (retries, connector checks) do not sleep unless you pass `sleep`.
@@ -659,7 +660,7 @@ export class FakeAPI {
     const bearer = (headers.get("authorization") ?? "").replace(/^Bearer /, "");
     const withKey = bearer.startsWith("icl_");
     if (withKey) {
-      if (!isApiKey(bearer) || bearer === FAKE_REVOKED_API_KEY) {
+      if (!isApiKey(bearer) || bearer === FAKE_REVOKED_API_KEY || this._keyOwnerDeactivated(bearer)) {
         return errorResponse(401, "API_KEY_INVALID", "The API key cannot be used.", { "www-authenticate": 'Bearer error="invalid_token"' });
       }
       if (keyRefused(method, path, body)) return errorResponse(403, "API_KEY_NOT_ALLOWED", "API keys cannot be used for this request.");
@@ -878,6 +879,12 @@ export class FakeAPI {
   // ------------------------------------------------------------------ routes
 
   /** The seeded person this request signed in as (`client({ asUser })`), or null for a generic login. */
+  /** True when the key belongs to a seeded person who has been deactivated: the platform answers 401. */
+  private _keyOwnerDeactivated(key: string): boolean {
+    const email = this._keys.get(key)?.[1] ?? null;
+    return email !== null && [...this._users.values()].some((u) => u.email === email && u.status === "deactivated");
+  }
+
   private _viewer(): Rec | null {
     if (this._requestRole !== "frontline_user" || !this._requestEmail) return null;
     return [...this._users.values()].find((u) => u.email === this._requestEmail) ?? null;

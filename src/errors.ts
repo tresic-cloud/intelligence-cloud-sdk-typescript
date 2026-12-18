@@ -251,8 +251,8 @@ export class AccountError<T = AccountResult> extends IntelligenceCloudError {
 
 /**
  * The helper needs the other kind of login. Account helpers (`client.accounts`) need an administrator
- * login; conversation helpers (`client.conversations`) need the person's own user login: their own API key, or
- * (deprecated) their email and password. Admin and reseller keys get no conversation data.
+ * login. Conversation helpers (`client.conversations`) need the person's own user login: their own API key,
+ * or their sign-in (email and password, deprecated). Admin and reseller keys get no conversation data.
  */
 export class WrongLoginError extends IntelligenceCloudError {
   readonly role: string | null;
@@ -261,7 +261,7 @@ export class WrongLoginError extends IntelligenceCloudError {
     super(
       needed === "admin"
         ? `This login has role "${role ?? "unknown"}". Account helpers need an administrator login: create the client with an administrator's email and password.`
-        : `This login has role "${role ?? "unknown"}". Conversation helpers need a user login: sign in as the person whose calls, tasks and alerts you want.`,
+        : `This login has role "${role ?? "unknown"}". Conversation helpers need a user login: the person's own API key (the person whose calls, tasks and alerts you want), or their sign-in.`,
     );
     this.role = role;
     this.needed = needed;
@@ -269,13 +269,14 @@ export class WrongLoginError extends IntelligenceCloudError {
 }
 
 /**
- * `client.intelligence` conversation data needs a frontline login; admin logins see empty lists by design.
- * A `WrongLoginError`, kept under this name for `client.intelligence`.
+ * `client.intelligence` conversation data needs a frontline login: the frontline user's own API key, or their
+ * sign-in. Admin logins and admin keys see empty lists by design. A `WrongLoginError`, kept under this name for
+ * `client.intelligence`.
  */
 export class FrontlineRequiredError extends WrongLoginError {
   constructor(role: string | null) {
     super(role, "user");
-    this.message = `This login has role "${role ?? "unknown"}". Conversation data (calls, alerts, tasks, insights) needs a frontline_user login; admin logins get empty lists.`;
+    this.message = `This login has role "${role ?? "unknown"}". Conversation data (calls, alerts, tasks, insights) needs a frontline_user login, such as that person's own API key; admin logins get empty lists.`;
   }
 }
 
