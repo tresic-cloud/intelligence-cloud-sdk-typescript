@@ -8,9 +8,11 @@ import {
   ApiKeyNotAllowedError,
   AuthError,
   Client,
+  FrontlineRequiredError,
   IntelligenceCloudError,
   InvalidRequestError,
   NotFoundError,
+  WrongLoginError,
 } from "../../src/index.js";
 import { apiKeyChecksum, isApiKey, redactKeys } from "../../src/apikey.js";
 import { FAKE_API_KEY, FAKE_REVOKED_API_KEY, FakeAPI } from "../../src/testing/index.js";
@@ -286,8 +288,127 @@ describe("the fake and keys", () => {
     expect(err.code).toBe("API_KEY_INVALID");
   });
 
-  it("a key client cannot be a user login", () => {
+  it("a key client with no role is the reseller admin, whatever role the fake was given", async () => {
+    const api = new FakeAPI({ role: "user" });
+    const c = api.client({ apiKey: FAKE_API_KEY });
+    expect((await c.account.getMe()).data).toMatchObject({ role: "reseller_admin" });
+    expect(api.client({ apiKey: FAKE_API_KEY, role: "admin" }).authMethod).toBe("api_key");
+  });
+
+  it("a key with a role or asUser the fake does not know is refused before anything is sent", () => {
     const api = new FakeAPI();
+    expect(() => api.client({ apiKey: FAKE_API_KEY, role: "location_admin" as never })).toThrow(InvalidRequestError);
+    expect(() => api.client({ apiKey: FAKE_API_KEY, role: "admin", asUser: "base.user11@example.com" })).toThrow('asUser needs role: "user"');
+    expect(() => api.client({ apiKey: FAKE_API_KEY, asUser: "base.user11@example.com" })).toThrow('asUser needs role: "user"');
+    expect(() => api.client({ apiKey: FAKE_API_KEY, role: "user", asUser: "nobody@example.com" })).toThrow(InvalidRequestError);
+    expect(api.requests).toHaveLength(0);
+  });
+});
+
+// IDB-3188 (story IDB-3180): a frontline user may own an API key. The key acts exactly as that person, conversation
+// data included. Admin and reseller keys still get no conversation data.
+describe("the fake and a frontline user's own key", () => {
+  async function seeded() {
+    const api = new FakeAPI();
+    const s = await api.seedCustomer();
+    api.seedCalls(4, { locationId: s.customer.teams[0]!.locationId, recording: true, topics: true });
+    return { api, s };
+  }
+
+  it("a key with role user and asUser reads that person's conversation data, with no sign-in", async () => {
+    const { api } = await seeded();
+    const key = api.client({ apiKey: FAKE_API_KEY, role: "user", asUser: "base.user11@example.com" });
+    const password = api.client({ role: "user", asUser: "base.user11@example.com" });
+    expect(key.authMethod).toBe("api_key");
+    expect((await key.conversations.me()).email).toBe("base.user11@example.com");
+    expect((await key.conversations.calls()).map((b) => b.id)).toEqual((await password.conversations.calls()).map((b) => b.id));
+    expect((await key.conversations.calls()).length).toBe(2);
+    expect(await key.conversations.alerts()).toEqual([]);
+    expect((await key.intelligence.whoami()).role).toBe("frontline_user");
+    expect((await key.intelligence.searchCalls()).items.length).toBe(2);
+    expect(api.authLog.map(([, email]) => email)).toEqual(["base.user11@example.com"]); // the password client only
+  });
+
+  it("a manager's key sees their teams, as their password does", async () => {
+    const { api, s } = await seeded();
+    const manager = api.client({ apiKey: api.newApiKey(), role: "user", asUser: s.managers["dana.cho@example.com"] });
+    expect((await manager.conversations.calls()).length).toBe(4);
+    expect((await manager.conversations.alerts()).length).toBe(2);
+    expect(api.authLog).toEqual([]);
+  });
+
+  it("a key with role user and no asUser is a frontline login that sees every seeded call", async () => {
+    const api = new FakeAPI();
+    api.seedCalls(3);
+    const c = api.client({ apiKey: FAKE_API_KEY, role: "user" });
+    expect((await c.account.getMe()).data).toMatchObject({ role: "frontline_user", user_type: "company_user" });
+    expect((await c.conversations.calls()).length).toBe(3);
+    expect(api.authLog).toEqual([]);
+  });
+
+  it("two people, each with their own key, see their own calls", async () => {
+    const { api } = await seeded();
+    const fran = api.client({ apiKey: api.newApiKey(), role: "user", asUser: "base.user11@example.com" });
+    const finn = api.client({ apiKey: api.newApiKey(), role: "user", asUser: "base.user12@example.com" });
+    const franIds = (await fran.conversations.calls()).map((b) => b.id);
+    const finnIds = (await finn.conversations.calls()).map((b) => b.id);
+    expect(franIds.length).toBe(1);
+    expect(finnIds.length).toBe(1);
+    expect(franIds).not.toEqual(finnIds);
+  });
+
+  it("an admin key still gets no conversation data", async () => {
+    const { api } = await seeded();
+    const admin = api.client({ apiKey: FAKE_API_KEY });
+    await expect(admin.conversations.calls()).rejects.toBeInstanceOf(WrongLoginError);
+    await expect(admin.intelligence.searchCalls()).rejects.toBeInstanceOf(FrontlineRequiredError);
+    const raw = await admin.calls.listCalls({} as never);
+    expect(raw.items).toEqual([]);
+  });
+
+  it("a frontline key is refused what every key is refused", async () => {
+    const { api } = await seeded();
+    const c = api.client({ apiKey: FAKE_API_KEY, role: "user", asUser: "base.user11@example.com" });
+    await expect(c.products.listProducts()).rejects.toBeInstanceOf(ApiKeyNotAllowedError);
+    const revoked = await api.client({ apiKey: FAKE_REVOKED_API_KEY, role: "user", asUser: "base.user11@example.com" }).conversations.calls().catch((e) => e);
+    expect(revoked).toBeInstanceOf(AuthError);
+    expect(revoked.code).toBe("API_KEY_INVALID");
+  });
+
+  it("one key belongs to one login: giving it to another is refused", async () => {
+    const { api } = await seeded();
+    const key = api.newApiKey();
+    api.client({ apiKey: key, role: "user", asUser: "base.user11@example.com" });
+    api.client({ apiKey: key, role: "user", asUser: "base.user11@example.com" }); // the same person again is fine
+    const err = (() => {
+      try {
+        api.client({ apiKey: key, role: "user", asUser: "base.user12@example.com" });
+      } catch (e) {
+        return e as Error;
+      }
+      return null;
+    })();
+    expect(err).toBeInstanceOf(InvalidRequestError);
+    expect(err!.message).toBe("apiKey: this key already belongs to another login in this fake; use api.newApiKey() for a second one");
+    expect(err!.message).not.toContain(key.slice(9));
+    expect(() => api.client({ apiKey: key })).toThrow(InvalidRequestError);
+    api.client({ apiKey: FAKE_API_KEY });
     expect(() => api.client({ apiKey: FAKE_API_KEY, role: "user" })).toThrow(InvalidRequestError);
+  });
+
+  it("newApiKey returns a new valid key each time", () => {
+    const api = new FakeAPI();
+    const keys = [api.newApiKey(), api.newApiKey(), new FakeAPI().newApiKey()];
+    for (const k of keys) expect(isApiKey(k)).toBe(true);
+    expect(new Set(keys).size).toBe(3);
+    expect(keys).not.toContain(FAKE_API_KEY);
+    expect(keys).not.toContain(FAKE_REVOKED_API_KEY);
+  });
+
+  it("a key the fake never gave to a login still acts as the reseller admin", async () => {
+    const api = new FakeAPI();
+    api.client({ apiKey: FAKE_API_KEY, role: "user" });
+    const raw = new Client({ apiKey: api.newApiKey(), fetch: api.fetch, sleep: async () => {} });
+    expect((await raw.account.getMe()).data).toMatchObject({ role: "reseller_admin" });
   });
 });
