@@ -260,8 +260,8 @@ export class WrongLoginError extends IntelligenceCloudError {
   constructor(role: string | null, needed: "admin" | "user") {
     super(
       needed === "admin"
-        ? `This login has role "${role ?? "unknown"}". Account helpers need an administrator login: create the client with an administrator's email and password.`
-        : `This login has role "${role ?? "unknown"}". Conversation helpers need a user login: the person's own API key (the person whose calls, tasks and alerts you want), or their sign-in.`,
+        ? `This login has role "${role ?? "unknown"}". Account helpers need an administrator login: create the client with an administrator's API key.`
+        : `This login has role "${role ?? "unknown"}". Conversation helpers need a user login: a frontline user's own API key (the person whose calls, tasks and alerts you want), or their sign-in.`,
     );
     this.role = role;
     this.needed = needed;
@@ -276,7 +276,7 @@ export class WrongLoginError extends IntelligenceCloudError {
 export class FrontlineRequiredError extends WrongLoginError {
   constructor(role: string | null) {
     super(role, "user");
-    this.message = `This login has role "${role ?? "unknown"}". Conversation data (calls, alerts, tasks, insights) needs a frontline_user login, such as that person's own API key; admin logins get empty lists.`;
+    this.message = `This login has role "${role ?? "unknown"}". Conversation data (calls, alerts, tasks, insights) needs a frontline_user login, such as a frontline user's own API key; admin logins get empty lists.`;
   }
 }
 

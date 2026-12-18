@@ -20,9 +20,9 @@ import type { OperationSpec, QueryParamRule, ValueRule } from "../spec-types.js"
 
 export const RESELLER = "00000000-0000-4000-8000-0000000000aa";
 /**
- * A fictional API key the fake accepts: `api.client({ apiKey: FAKE_API_KEY })` acts as the fake's reseller admin,
- * and `api.client({ apiKey: FAKE_API_KEY, role: "user", asUser })` as that frontline user. The fake accepts any key
- * with a valid shape and checksum; `api.newApiKey()` makes another one.
+ * A fictional API key the fake accepts: `api.client({ apiKey: FAKE_API_KEY })` acts as the fake's reseller admin.
+ * For a frontline user's own key, make another one: `api.client({ apiKey: api.newApiKey(), role: "user", asUser })`.
+ * The fake accepts any key with a valid shape and checksum.
  */
 export const FAKE_API_KEY = "icl_live_HJI6vuAifyVe_Ydfo058NlTElsVwqOIb6WRZnVRgHsLJa65oxgZnklfB_0s3z7Z";
 /** A fictional API key the fake treats as revoked: every request answers 401 `API_KEY_INVALID`. */
@@ -318,6 +318,7 @@ export class FakeAPI {
   private _usedRefresh = new Map<string, string>(); // used refresh token -> email
   private _logins = new Map<string, string>(); // email -> role
   private _keys = new Map<string, [string, string | null]>(); // API key -> [role, email of a seeded person or null]
+  private _revokedKeys = new Set<string>(); // keys revoked for good: their person or company was deactivated
   private _tokenN = 0;
   private _requestRole: string;
   private _requestEmail: string | null = null;
@@ -358,8 +359,9 @@ export class FakeAPI {
    * with an API key instead (`FAKE_API_KEY`, `newApiKey()`, or any key with a valid shape and checksum). With no
    * role (or "admin") the key acts as the fake's reseller admin, whatever role the fake was given. With role
    * "user" it is a frontline user's own key and acts exactly as that person does with a password, conversation
-   * data included; add `asUser` for a seeded person, and once that person is deactivated the key answers 401
-   * API_KEY_INVALID. A key belongs to one login: giving it to another throws
+   * data included; add `asUser` for a seeded person. Deactivating that person, or their company, revokes the
+   * key for good (401 API_KEY_INVALID; reactivating does not bring it back). A key belongs to one login: giving
+   * it to another throws
    * `InvalidRequestError`. The fake refuses what the platform refuses for any key (403 API_KEY_NOT_ALLOWED).
    * Other options go to Client, for example `maskNumbers: false`.
    * Waits (retries, connector checks) do not sleep unless you pass `sleep`.
@@ -386,7 +388,7 @@ export class FakeAPI {
       const owner: [string, string | null] = [r, person];
       const held = typeof apiKey === "string" ? this._keys.get(apiKey) : undefined;
       if (held && (held[0] !== owner[0] || held[1] !== owner[1])) {
-        throw new InvalidRequestError("apiKey: this key already belongs to another login in this fake; use api.newApiKey() for a second one");
+        throw new InvalidRequestError("This API key already belongs to another login in this fake; use api.newApiKey() for a second one.");
       }
       // Client checks the key's shape first, so a bad key is never recorded
       const client = new Client({ sleep: async () => {}, random: () => 0.5, ...rest, fetch: this.fetch } as IntelligenceClientOptions);
@@ -878,13 +880,23 @@ export class FakeAPI {
 
   // ------------------------------------------------------------------ routes
 
-  /** The seeded person this request signed in as (`client({ asUser })`), or null for a generic login. */
-  /** True when the key belongs to a seeded person who has been deactivated: the platform answers 401. */
+  /**
+   * True when the key cannot be used because of its owner: revoked for good when its person or their company
+   * was deactivated (reactivating brings it back on neither), or its person is deactivated now. The platform
+   * answers 401.
+   */
   private _keyOwnerDeactivated(key: string): boolean {
+    if (this._revokedKeys.has(key)) return true;
     const email = this._keys.get(key)?.[1] ?? null;
     return email !== null && [...this._users.values()].some((u) => u.email === email && u.status === "deactivated");
   }
 
+  /** Revoke for good every key bound to a seeded person with one of these emails, as the platform does. */
+  private _revokeKeysOf(emails: Set<string>): void {
+    for (const [key, [, email]] of this._keys) if (email !== null && emails.has(email)) this._revokedKeys.add(key);
+  }
+
+  /** The seeded person this request signed in as (`client({ asUser })`), or null for a generic login. */
   private _viewer(): Rec | null {
     if (this._requestRole !== "frontline_user" || !this._requestEmail) return null;
     return [...this._users.values()].find((u) => u.email === this._requestEmail) ?? null;
@@ -975,6 +987,8 @@ export class FakeAPI {
       const c = get(api._companies, cid);
       if (!c.is_active) return conflict("Company is already inactive");
       c.is_active = false;
+      // company_deactivated: every key of the company's people is revoked for good
+      api._revokeKeysOf(new Set([...api._users.values()].filter((u) => u.company_id === cid).map((u) => u.email)));
       return [200, res("company", c)];
     });
     this._on("POST", "/companies/{}/reactivate", (_r, _b, cid) => {
@@ -1154,6 +1168,7 @@ export class FakeAPI {
       const u = get(api._users, uid);
       if (u.status === "deactivated") return conflict("User is already deactivated");
       u.status = "deactivated";
+      api._revokeKeysOf(new Set([u.email])); // owner_deactivated: reactivating does not bring the keys back
       return getUser(uid);
     });
     this._on("POST", "/companies/{}/users/{}/resend-invitation", (_r, _b, _c, uid) => {
