@@ -378,16 +378,51 @@ describe("the fake and a frontline user's own key", () => {
     expect((await api.client({ apiKey: FAKE_API_KEY }).account.getMe()).data).toMatchObject({ role: "reseller_admin" });
   });
 
+  it("deactivating a person revokes their key for good: reactivating does not bring it back", async () => {
+    const { api, s } = await seeded();
+    const person = s.people.find((p) => p.email === "base.user11@example.com")!;
+    const c = api.client({ apiKey: api.newApiKey(), role: "user", asUser: person.email });
+    expect((await c.conversations.calls()).length).toBe(2);
+    const admin = api.client({ apiKey: FAKE_API_KEY });
+    await admin.users.deactivateCompanyUser(s.companyId, person.userId);
+    await admin.users.reactivateCompanyUser(s.companyId, person.userId);
+    const err = await c.conversations.calls().catch((e) => e);
+    expect(err).toBeInstanceOf(AuthError);
+    expect(err.code).toBe("API_KEY_INVALID");
+    // a new key for the reactivated person works
+    const fresh = api.client({ apiKey: api.newApiKey(), role: "user", asUser: person.email });
+    expect((await fresh.conversations.calls()).length).toBe(2);
+  });
+
+  it("deactivating a company revokes the keys of every person in it, for good", async () => {
+    const { api, s } = await seeded();
+    const fran = api.client({ apiKey: api.newApiKey(), role: "user", asUser: "base.user11@example.com" });
+    const dana = api.client({ apiKey: api.newApiKey(), role: "user", asUser: "dana.cho@example.com" });
+    const generic = api.client({ apiKey: api.newApiKey(), role: "user" }); // not a seeded person: no company
+    expect((await fran.conversations.calls()).length).toBe(2);
+    const admin = api.client({ apiKey: FAKE_API_KEY });
+    await admin.companies.deactivateCompany(s.companyId);
+    for (const c of [fran, dana]) {
+      const err = await c.conversations.calls().catch((e) => e);
+      expect(err).toBeInstanceOf(AuthError);
+      expect(err.code).toBe("API_KEY_INVALID");
+    }
+    await admin.companies.reactivateCompany(s.companyId);
+    const again = await fran.conversations.calls().catch((e) => e);
+    expect(again.code).toBe("API_KEY_INVALID");
+    expect((await generic.account.getMe()).data).toMatchObject({ role: "frontline_user" });
+    expect((await admin.account.getMe()).data).toMatchObject({ role: "reseller_admin" });
+  });
+
   it("the wrong-login messages point to the person's own API key", () => {
     expect(new WrongLoginError("reseller_admin", "user").message).toBe(
-      'This login has role "reseller_admin". Conversation helpers need a user login: the person\'s own API key (the person whose calls, tasks and alerts you want), or their sign-in.',
+      'This login has role "reseller_admin". Conversation helpers need a user login: a frontline user\'s own API key (the person whose calls, tasks and alerts you want), or their sign-in.',
     );
     expect(new FrontlineRequiredError("customer_admin").message).toBe(
-      'This login has role "customer_admin". Conversation data (calls, alerts, tasks, insights) needs a frontline_user login, such as that person\'s own API key; admin logins get empty lists.',
+      'This login has role "customer_admin". Conversation data (calls, alerts, tasks, insights) needs a frontline_user login, such as a frontline user\'s own API key; admin logins get empty lists.',
     );
-    // the account-helper message is unchanged
     expect(new WrongLoginError("frontline_user", "admin").message).toBe(
-      'This login has role "frontline_user". Account helpers need an administrator login: create the client with an administrator\'s email and password.',
+      'This login has role "frontline_user". Account helpers need an administrator login: create the client with an administrator\'s API key.',
     );
   });
 
@@ -423,7 +458,7 @@ describe("the fake and a frontline user's own key", () => {
       return null;
     })();
     expect(err).toBeInstanceOf(InvalidRequestError);
-    expect(err!.message).toBe("apiKey: this key already belongs to another login in this fake; use api.newApiKey() for a second one");
+    expect(err!.message).toBe("This API key already belongs to another login in this fake; use api.newApiKey() for a second one.");
     expect(err!.message).not.toContain(key.slice(9));
     expect(() => api.client({ apiKey: key })).toThrow(InvalidRequestError);
     api.client({ apiKey: FAKE_API_KEY });
