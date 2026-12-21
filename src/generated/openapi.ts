@@ -1055,11 +1055,22 @@ export interface paths {
             };
             cookie?: never;
         };
-        /** Read monitored numbers and the alert webhook */
+        /**
+         * Read monitored numbers and the alert webhook
+         * @description **`webhook_url` is deprecated.** Read the First Alert webhook with
+         *     `GET /locations/{locationId}/webhooks` (event `first_alert_triggered`). `webhook_url` shows its
+         *     address while it is switched on. The monitored numbers are not deprecated.
+         *
+         */
         get: operations["getFirstAlertConfig"];
         /**
          * Set monitored numbers and the alert webhook
-         * @description **Full replacement.** Send every monitored number and send `webhook_url` every time
+         * @description **`webhook_url` is deprecated.** Manage the First Alert webhook with
+         *     `POST /locations/{locationId}/webhooks` (event `first_alert_triggered`) and
+         *     `/webhooks/{webhookId}`. Until the field is removed, a `webhook_url` saved here changes the
+         *     same webhook. The route itself stays for the monitored numbers.
+         *
+         *     **Full replacement.** Send every monitored number and send `webhook_url` every time
          *     (omit it and it is cleared). `webhook_url` must be HTTPS; it receives each alert at this
          *     location (see the First Alert webhook). Numbers are the extensions and DIDs at this location,
          *     read from the phone system with your own key; this API cannot list them.
@@ -1088,7 +1099,17 @@ export interface paths {
         put?: never;
         /**
          * Test the alert webhook
-         * @description Sends a test request to `url` and reports whether your endpoint answered with 2xx.
+         * @deprecated
+         * @description **Deprecated.** Use `POST /webhooks/{webhookId}/test-deliveries`. It keeps working until it is
+         *     removed, no sooner than 90 days after the notice and with a new major SDK version. Its replies
+         *     carry `Deprecation`, `Sunset` and a `Link` to its successor (`rel="successor-version"`): the
+         *     webhook's own route, or the location's webhooks when it has none.
+         *
+         *     Sends a test request to `url` and reports whether your endpoint answered with 2xx. The test
+         *     body is the real First Alert event's shape with sample values and `is_test: true`. A test of
+         *     the saved address is signed with its webhook's secret; a test of an address not saved yet is
+         *     sent unsigned, because a signing secret belongs to a saved webhook. One test every 10 seconds.
+         *
          */
         post: operations["testFirstAlertWebhook"];
         delete?: never;
@@ -1833,7 +1854,9 @@ export interface paths {
          * List a location's webhooks
          * @description The location's webhooks, each with the last 4 characters of its current signing secret
          *     (`signing_secret_last4`; empty when the webhook has no secret yet). Never the secret itself.
-         *     Today a location has at most one webhook for `end_of_call_summary`.
+         *     A location has at most one webhook for each event: `end_of_call_summary` (After Call) and
+         *     `first_alert_triggered` (First Alert). Personal webhooks are not listed here: see
+         *     `GET /locations/{locationId}/users/{userId}/webhooks`.
          *
          *     Needs the `calls:write` scope: reseller admins, customer admins, and location admins for their own locations. Frontline and reseller support logins get 403. A location outside your login's
          *     reach is 404.
@@ -1849,8 +1872,9 @@ export interface paths {
          *     `GET /webhooks/{webhookId}/signing-secrets/{secretId}`. `Location` names the new webhook.
          *
          *     - `url`: HTTPS only, at most 2048 characters; private and loopback addresses are refused (422).
-         *     - `events`: `["end_of_call_summary"]`. `first_alert_triggered` is refused with 422
-         *       `EVENT_NOT_SUPPORTED`.
+         *     - `events`: `["end_of_call_summary"]` for the After Call webhook, `["first_alert_triggered"]`
+         *       for the First Alert webhook. A First Alert webhook also needs the `alert_rules:update` scope.
+         *       Real First Alert events start on a date announced by email at least 14 days ahead.
          *     - `enabled` defaults to `true`; `receiver_drops_duplicates` defaults to `false`. Set it to `true`
          *       only when your receiver drops a request whose `webhook-id` it has already processed: we then
          *       also repeat a request whose outcome we could not tell. See
@@ -1861,6 +1885,97 @@ export interface paths {
          *
          */
         post: operations["createLocationWebhook"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/locations/{locationId}/users/{userId}/webhooks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                locationId: components["parameters"]["locationId"];
+                userId: components["parameters"]["userId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * List a person's webhooks
+         * @description The person's personal webhooks (`owner.type` `user`): at most one for `first_alert_triggered`
+         *     (their First Alert alerts) and one for `end_of_call_summary` (their After Call summaries).
+         *     Each carries the last 4 characters of its current signing secret, never the secret.
+         *
+         *     Needs the `calls:read` scope, and `first-alert:read` to see a webhook carrying
+         *     `first_alert_triggered`. The person must be assigned to the location, and the location must be
+         *     within your login's reach; otherwise 404. Frontline logins get 403: they use
+         *     `GET /me/webhooks`.
+         *
+         */
+        get: operations["listUserWebhooks"];
+        put?: never;
+        /**
+         * Create a personal webhook for a person
+         * @description Creates a personal webhook for a frontline user, with its first signing secret. The body and
+         *     the reply are the same as `POST /locations/{locationId}/webhooks`: `201`, a `Location` header,
+         *     `Cache-Control: no-store`, and the secret in `signing_secret`.
+         *
+         *     - `events`: `["first_alert_triggered"]` or `["end_of_call_summary"]`. A person has at most one
+         *       webhook for each event (409 `CONFLICT`).
+         *     - **Frontline users only.** For a person whose role is not `frontline_user` the answer is 422
+         *       `WEBHOOK_OWNER_NOT_ELIGIBLE`, and nothing is created.
+         *     - Real deliveries to personal webhooks start on a date announced by email at least 14 days
+         *       ahead; until then the webhook receives test sends only.
+         *
+         *     Needs the `calls:write` scope, and `first-alert:write` for `first_alert_triggered`. The person
+         *     must be assigned to the location, and the location must be within your login's reach;
+         *     otherwise 404. Frontline logins get 403: they use `POST /me/webhooks`. Audited.
+         *
+         */
+        post: operations["createUserWebhook"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/me/webhooks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List your own webhooks
+         * @description The signed-in person's own personal webhooks, in the same shape as
+         *     `GET /locations/{locationId}/users/{userId}/webhooks`. Reaches only the caller's own webhooks.
+         *     A login that is not a company user gets an empty list.
+         *
+         *     Needs a signed-in session: an API key gets 403 `API_KEY_NOT_ALLOWED`, because a key is not a
+         *     person. This route is for people signed in to the app; API keys cannot use it. To manage a person's webhook from an integration, use the admin route.
+         *
+         */
+        get: operations["listMyWebhooks"];
+        put?: never;
+        /**
+         * Create your own personal webhook
+         * @description Creates a personal webhook for the signed-in person, with its first signing secret. The body
+         *     and reply are the same as `POST /locations/{locationId}/webhooks` (`201`, `Location`,
+         *     `Cache-Control: no-store`, the secret in `signing_secret`).
+         *
+         *     - `events`: `["first_alert_triggered"]` or `["end_of_call_summary"]`; at most one webhook for
+         *       each event (409 `CONFLICT`).
+         *     - Frontline users only: anyone else gets 422 `WEBHOOK_OWNER_NOT_ELIGIBLE`.
+         *     - Needs a signed-in session: an API key gets 403 `API_KEY_NOT_ALLOWED`. This route is for people signed in to the app; API keys cannot use it. To manage a person's webhook from an integration, use the admin route.
+         *     - Real deliveries start on a date announced by email at least 14 days ahead; until then the
+         *       webhook receives test sends only.
+         *
+         *     Audited.
+         *
+         */
+        post: operations["createMyWebhook"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1878,7 +1993,7 @@ export interface paths {
         };
         /**
          * Read a webhook
-         * @description One webhook, with the last 4 characters of its current signing secret. Needs the `calls:write` scope: reseller admins, customer admins, and location admins for their own locations. Frontline and reseller support logins get 403. A webhook outside your login's reach, or a deleted one, is 404.
+         * @description One webhook, with the last 4 characters of its current signing secret. Needs the `calls:write` scope: reseller admins, customer admins, and location admins for their own locations. Frontline logins get 403, except on their own personal webhooks; reseller support logins get 403. A webhook outside your login's reach, or a deleted one, is 404.
          *
          */
         get: operations["getWebhook"];
@@ -1900,8 +2015,10 @@ export interface paths {
          *
          *     - A new `url` takes effect for every delivery still waiting, signed with the current secret.
          *     - `enabled: false`, or removing an event, cancels the deliveries still waiting for it.
+         *     - Switching a personal webhook on (`"enabled": true`) for a person who is not a frontline user
+         *       is 422 `WEBHOOK_OWNER_NOT_ELIGIBLE`. Switching it off is always allowed.
          *
-         *     Needs the `calls:write` scope: reseller admins, customer admins, and location admins for their own locations. Frontline and reseller support logins get 403. Audited.
+         *     Needs the `calls:write` scope: reseller admins, customer admins, and location admins for their own locations. Frontline logins get 403, except on their own personal webhooks; reseller support logins get 403. Audited.
          *
          */
         patch: operations["updateWebhook"];
@@ -1921,7 +2038,7 @@ export interface paths {
          * @description The secrets that sign requests now: the current one (`expires_at` null) and, for 24 hours
          *     after a new one is created, the previous one. Never the secret itself, only `last4`. Needs the
          *     `calls:write` scope: reseller admins, customer admins, and location admins for their own
-         *     locations. Frontline and reseller support logins get 403.
+         *     locations. Frontline logins get 403, except on their own personal webhooks; reseller support logins get 403.
          *
          *     `created_via`: `webhook_created` (made with the webhook), `rotation` (made with
          *     `POST /webhooks/{webhookId}/signing-secrets`) or `backfill` (made for a webhook that existed
@@ -1938,7 +2055,7 @@ export interface paths {
          *     at once. The reply carries the new secret in `signing_secret`, with `Cache-Control: no-store`;
          *     `Location` names it.
          *
-         *     At most 5 a webhook an hour (429 `RATE_LIMITED`). Needs the `calls:write` scope: reseller admins, customer admins, and location admins for their own locations. Frontline and reseller support logins get 403. Audited.
+         *     At most 5 a webhook an hour (429 `RATE_LIMITED`). Needs the `calls:write` scope: reseller admins, customer admins, and location admins for their own locations. Frontline logins get 403, except on their own personal webhooks; reseller support logins get 403. Audited.
          *
          */
         post: operations["createWebhookSigningSecret"];
@@ -1964,7 +2081,7 @@ export interface paths {
          *     secret you did not keep, including one made for a webhook that existed before signing
          *     (`created_via: backfill`). A secret that has expired is 404.
          *
-         *     At most 20 reads a webhook an hour (429 `RATE_LIMITED`). Needs the `calls:write` scope: reseller admins, customer admins, and location admins for their own locations. Frontline and reseller support logins get 403. Every read is audited.
+         *     At most 20 reads a webhook an hour (429 `RATE_LIMITED`). Needs the `calls:write` scope: reseller admins, customer admins, and location admins for their own locations. Frontline logins get 403, except on their own personal webhooks; reseller support logins get 403. Every read is audited.
          *
          */
         get: operations["getWebhookSigningSecret"];
@@ -1993,12 +2110,16 @@ export interface paths {
          *     off, signed with the current secrets under a new `webhook-id`. It is not queued, not retried
          *     and not kept in the delivery log. No request body.
          *
+         *     The test body has the real event's shape with sample values: the After Call event for a
+         *     webhook carrying `end_of_call_summary`, otherwise the First Alert event. A personal webhook's
+         *     test body carries `recipient`, as its real events do.
+         *
          *     - `status`: `delivered` (your receiver answered 2xx) or `failed`.
          *     - `http_status`: what your receiver answered, or null when it did not answer.
          *     - `error_class`: why it failed, as in the delivery log (`redirect`, `http_4xx`, `timeout` …), or null.
          *
          *     One test a webhook every 10 seconds (429 `RATE_LIMITED`). 503 `SIGNING_UNAVAILABLE`: the
-         *     request could not be signed, so nothing was sent; try again shortly. Needs the `calls:write` scope: reseller admins, customer admins, and location admins for their own locations. Frontline and reseller support logins get 403. Audited.
+         *     request could not be signed, so nothing was sent; try again shortly. Needs the `calls:write` scope: reseller admins, customer admins, and location admins for their own locations. Frontline logins get 403, except on their own personal webhooks; reseller support logins get 403. Audited.
          *
          */
         post: operations["testWebhook"];
@@ -2034,7 +2155,7 @@ export interface paths {
          *       followed), `unknown_outcome` (the request was sent and no answer came back), `http_4xx` or
          *       `http_5xx`.
          *
-         *     Needs the `calls:write` scope: reseller admins, customer admins, and location admins for their own locations. Frontline and reseller support logins get 403.
+         *     Needs the `calls:write` scope: reseller admins, customer admins, and location admins for their own locations. Frontline logins get 403, except on their own personal webhooks; reseller support logins get 403.
          *
          */
         get: operations["listWebhookDeliveries"];
@@ -2064,7 +2185,7 @@ export interface paths {
          *     One delivery, as in the list, with every attempt, oldest first. `resent_by` is the id of the
          *     person whose resend started that attempt. A delivery of another webhook is 404. Needs the
          *     `calls:write` scope: reseller admins, customer admins, and location admins for their own
-         *     locations. Frontline and reseller support logins get 403.
+         *     locations. Frontline logins get 403, except on their own personal webhooks; reseller support logins get 403.
          *
          */
         get: operations["getWebhookDelivery"];
@@ -2099,7 +2220,7 @@ export interface paths {
          *
          *     409 `CONFLICT` when the delivery is still `waiting` or `sending`, when its body was cleared
          *     after 30 days, or when the webhook is switched off or no longer sends this event. At most 30
-         *     resends a webhook an hour (429 `RATE_LIMITED`, with `Retry-After`). Needs the `calls:write` scope: reseller admins, customer admins, and location admins for their own locations. Frontline and reseller support logins get 403. Audited.
+         *     resends a webhook an hour (429 `RATE_LIMITED`, with `Retry-After`). Needs the `calls:write` scope: reseller admins, customer admins, and location admins for their own locations. Frontline logins get 403, except on their own personal webhooks; reseller support logins get 403. Audited.
          *
          */
         post: operations["resendWebhookDelivery"];
@@ -2124,6 +2245,13 @@ export interface webhooks {
          * After Call summary (end_of_call_summary)
          * @description Sent to the location's After Call webhook URL after each call is processed, for **every call
          *     at the location**.
+         *
+         *     Also sent to the **personal After Call webhook** of each frontline user who can see the call and
+         *     has After Call. The personal event is the location event plus `recipient`. For a company whose
+         *     email content setting leaves call details out, the personal event carries
+         *     `"content": "restricted"` and leaves out the caller's and callee's names and numbers and
+         *     `summary`; location webhooks always carry the full event. Real deliveries to personal webhooks
+         *     start on a date announced by email at least 14 days ahead.
          *
          *     - `POST` with `Content-Type: application/json` and `User-Agent: IntelligenceCloud-ACCWebhook/1.0`.
          *     - Answer 2xx within 2 seconds; queue the work. Redirects (3xx) count as failures.
@@ -2154,15 +2282,32 @@ export interface webhooks {
         get?: never;
         put?: never;
         /**
-         * First Alert (location webhook)
-         * @description Sent to the `webhook_url` in the location's First Alert configuration
-         *     (`PUT /locations/{locationId}/first-alert/config`) when an alert fires at the location.
-         *     Test it with `POST /locations/{locationId}/first-alert/config/test-webhook`.
+         * First Alert (first_alert_triggered)
+         * @description Sent when an alert fires, once per alert:
          *
-         *     The payload describes the alert: alert id, rule, location, call and time. Answer 2xx quickly,
-         *     then read the alert with `GET /alerts?search=<alert id>` and the call with `GET /calls/{callId}`.
-         *     De-duplicate on the alert id. If your receiver was unavailable, read the missed window of
-         *     `GET /alerts` once and skip ids you have already handled.
+         *     - to the location's First Alert webhook, when the call involves a number on the location's
+         *       First Alert monitored list;
+         *     - to the personal First Alert webhook of each frontline user who was on the call, is in the
+         *       group of a rule that fired, and has First Alert. The personal event adds `recipient`.
+         *
+         *     **Real events start on a date announced by email at least 14 days ahead.** Until then
+         *     First Alert webhooks receive test sends only.
+         *
+         *     Delivery works as for the After Call event: signed (Standard Webhooks; see
+         *     [Verify webhook signatures](https://docs.intelligence.cloud/webhooks/verify-signatures)),
+         *     retried with the same `webhook-id` and body, listed in the webhook's delivery log, no
+         *     ordering. Answer 2xx within 2 seconds and do the work afterwards. De-duplicate on
+         *     `webhook-id`, then on `alert.id`. Assigning an alert or changing its status sends nothing.
+         *
+         *     `alert.rule_name` is the highest-priority rule that fired, as SDK 0.4 parsers read it;
+         *     `alert.rules` lists every rule that fired, highest priority first, with the conditions that
+         *     matched. `alert.link` opens the alert on your branded host.
+         *
+         *     **Restricted content.** For a personal webhook of a company whose email content setting leaves
+         *     call details out, the event carries `"content": "restricted"` and only what the restricted
+         *     alert email carries: the ids, the alert's status, time, link and rule names and priorities,
+         *     and the call's id, direction, duration and start time. Location webhooks always carry the full
+         *     event.
          *
          */
         post: operations["firstAlertEvent"];
@@ -3511,9 +3656,112 @@ export interface components {
                 /** Format: uuid */
                 connector_id?: string;
             };
+            /** @description Only on a personal webhook. The person the webhook belongs to. */
+            recipient?: {
+                /** Format: uuid */
+                user_id?: string;
+            };
+            /**
+             * @description Only on a personal webhook of a company whose email content setting leaves call details
+             *     out. The call's names, numbers and `summary` are then left out. Location webhooks never
+             *     carry it.
+             *
+             * @constant
+             */
+            content?: "restricted";
+        };
+        FirstAlertTriggeredEvent: {
+            /** @constant */
+            version: "1.0";
+            /** @constant */
+            type: "first_alert_triggered";
+            /** @description `true` only for test sends, which carry sample values. */
+            is_test: boolean;
+            /**
+             * @description Only on a personal webhook of a company whose email content setting leaves call details
+             *     out. Then the event carries no names, numbers, matched conditions, sentiment, summary,
+             *     keywords or topics. Location webhooks never carry it.
+             *
+             * @constant
+             */
+            content?: "restricted";
+            /**
+             * Format: date-time
+             * @description When the alert was saved (UTC).
+             */
+            timestamp: string;
+            /** @description Only on a personal webhook. The person the webhook belongs to. */
+            recipient?: {
+                /** Format: uuid */
+                user_id?: string;
+            };
+            location: {
+                /** Format: uuid */
+                id?: string;
+                /** Format: uuid */
+                company_id?: string;
+                /** Format: uuid */
+                connector_id?: string;
+            };
+            alert: {
+                /**
+                 * Format: uuid
+                 * @description The alert's id, as in `GET /alerts`. De-duplicate on it.
+                 */
+                id: string;
+                /** @description The alert's status when the event was built. */
+                status: string;
+                /** Format: date-time */
+                created_at: string;
+                /**
+                 * Format: uri
+                 * @description The alert in the app, on your branded host.
+                 */
+                link: string;
+                /** @description The name of the highest-priority rule that fired. Kept so existing parsers find the rule. */
+                rule_name: string;
+                /** @description Every rule that fired, highest priority first. */
+                rules: {
+                    /** Format: uuid */
+                    id?: string;
+                    name?: string;
+                    /** @enum {string} */
+                    priority?: "high" | "medium" | "low";
+                    /** @description The rule's conditions that matched this call, for example `Sentiment < -40`. Left out of a restricted event. */
+                    matched?: string[];
+                }[];
+            };
+            call: {
+                /**
+                 * Format: uuid
+                 * @description Same id as `GET /calls/{callId}`.
+                 */
+                id: string;
+                caller_name?: string;
+                caller_number?: string;
+                callee_name?: string;
+                callee_number?: string;
+                /** @description For example `inbound` or `outbound`. */
+                direction: string;
+                duration_seconds: number;
+                /** Format: date-time */
+                started_at: string;
+            };
+            sentiment?: {
+                /** @description For example `negative`. */
+                label?: string;
+                /** @description The score the sentiment conditions compare against; below 0 is negative. */
+                score?: number;
+            };
+            summary?: {
+                subject?: string;
+                text?: string;
+            };
+            keywords?: string[];
+            topics?: string[];
         };
         /**
-         * @description `first_alert_triggered` is refused (422 `EVENT_NOT_SUPPORTED`) until First Alert moves onto this API.
+         * @description `end_of_call_summary`: the After Call event. `first_alert_triggered`: the First Alert event, whose real deliveries start on a date announced by email at least 14 days ahead.
          * @enum {string}
          */
         OutboundWebhookEvent: "end_of_call_summary" | "first_alert_triggered";
@@ -3521,11 +3769,20 @@ export interface components {
             /** Format: uuid */
             id: string;
             owner: {
-                /** @enum {string} */
+                /**
+                 * @description `location`: a location's webhook. `user`: a frontline user's personal webhook.
+                 * @enum {string}
+                 */
                 type: "location" | "user";
-                /** Format: uuid */
+                /**
+                 * Format: uuid
+                 * @description Only for a location webhook.
+                 */
                 location_id?: string;
-                /** Format: uuid */
+                /**
+                 * Format: uuid
+                 * @description Only for a personal webhook.
+                 */
                 user_id?: string;
             };
             /** Format: uri */
@@ -8436,6 +8693,236 @@ export interface operations {
             503: components["responses"]["ServiceUnavailable"];
         };
     };
+    listUserWebhooks: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                locationId: components["parameters"]["locationId"];
+                userId: components["parameters"]["userId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The person's webhooks. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /** @example {
+                     *       "data": [
+                     *         {
+                     *           "id": "0195a1c3-2b4d-7e5f-8a6b-7c8d9e0f1a23",
+                     *           "owner": {
+                     *             "type": "user",
+                     *             "user_id": "0193b6c2-7c44-7d12-a3f9-8e2b6c1d4f55"
+                     *           },
+                     *           "url": "https://crm.example.com/ic/alerts/5d1e8b3a9c7f2e4d6b8a0c2e4f6a8b0d2c4e6f8a",
+                     *           "events": [
+                     *             "first_alert_triggered"
+                     *           ],
+                     *           "enabled": true,
+                     *           "receiver_drops_duplicates": false,
+                     *           "signing_secret_last4": "Tr4m",
+                     *           "created_at": "2027-01-11T10:00:00Z",
+                     *           "updated_at": "2027-01-11T10:00:00Z"
+                     *         }
+                     *       ]
+                     *     } */
+                    "application/json": components["schemas"]["OutboundWebhookList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    createUserWebhook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                locationId: components["parameters"]["locationId"];
+                userId: components["parameters"]["userId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /** @example {
+                 *       "url": "https://crm.example.com/ic/alerts/5d1e8b3a9c7f2e4d6b8a0c2e4f6a8b0d2c4e6f8a",
+                 *       "events": [
+                 *         "first_alert_triggered"
+                 *       ]
+                 *     } */
+                "application/json": {
+                    /**
+                     * Format: uri
+                     * @description HTTPS only. Private and loopback addresses are refused.
+                     */
+                    url: string;
+                    events: components["schemas"]["OutboundWebhookEvent"][];
+                    /** @default true */
+                    enabled?: boolean;
+                    /** @default false */
+                    receiver_drops_duplicates?: boolean;
+                };
+            };
+        };
+        responses: {
+            /** @description Created. `Location` names the webhook; `Cache-Control` is `no-store`. */
+            201: {
+                headers: {
+                    Location?: string;
+                    "Cache-Control"?: "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    /** @example {
+                     *       "data": {
+                     *         "id": "0195a1c3-2b4d-7e5f-8a6b-7c8d9e0f1a23",
+                     *         "owner": {
+                     *           "type": "user",
+                     *           "user_id": "0193b6c2-7c44-7d12-a3f9-8e2b6c1d4f55"
+                     *         },
+                     *         "url": "https://crm.example.com/ic/alerts/5d1e8b3a9c7f2e4d6b8a0c2e4f6a8b0d2c4e6f8a",
+                     *         "events": [
+                     *           "first_alert_triggered"
+                     *         ],
+                     *         "enabled": true,
+                     *         "receiver_drops_duplicates": false,
+                     *         "signing_secret": "whsec_EXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMTr4m=",
+                     *         "signing_secret_last4": "Tr4m",
+                     *         "created_at": "2027-01-11T10:00:00Z",
+                     *         "updated_at": "2027-01-11T10:00:00Z"
+                     *       }
+                     *     } */
+                    "application/json": components["schemas"]["OutboundWebhookResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            /** @description `WEBHOOK_OWNER_NOT_ELIGIBLE`: the person is not a frontline user. Or a bad `url` or event
+             *     (`VALIDATION_ERROR`, `EVENT_NOT_SUPPORTED`).
+             *      */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /** @example {
+                     *       "error": {
+                     *         "code": "WEBHOOK_OWNER_NOT_ELIGIBLE",
+                     *         "message": "Personal webhooks are available to frontline users only."
+                     *       }
+                     *     } */
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    listMyWebhooks: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Your webhooks. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OutboundWebhookList"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    createMyWebhook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /** @example {
+                 *       "url": "https://crm.example.com/ic/after-call/8c2f4a6e0b1d3f5a7c9e1b3d5f7a9c1e3b5d7f9a",
+                 *       "events": [
+                 *         "end_of_call_summary"
+                 *       ]
+                 *     } */
+                "application/json": {
+                    /**
+                     * Format: uri
+                     * @description HTTPS only. Private and loopback addresses are refused.
+                     */
+                    url: string;
+                    events: components["schemas"]["OutboundWebhookEvent"][];
+                    /** @default true */
+                    enabled?: boolean;
+                    /** @default false */
+                    receiver_drops_duplicates?: boolean;
+                };
+            };
+        };
+        responses: {
+            /** @description Created. `Location` names the webhook; `Cache-Control` is `no-store`. */
+            201: {
+                headers: {
+                    Location?: string;
+                    "Cache-Control"?: "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OutboundWebhookResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            /** @description `WEBHOOK_OWNER_NOT_ELIGIBLE`: you are not a frontline user. Or a bad `url` or event
+             *     (`VALIDATION_ERROR`, `EVENT_NOT_SUPPORTED`).
+             *      */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /** @example {
+                     *       "error": {
+                     *         "code": "WEBHOOK_OWNER_NOT_ELIGIBLE",
+                     *         "message": "Personal webhooks are available to frontline users only."
+                     *       }
+                     *     } */
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
     listWebhookSigningSecrets: {
         parameters: {
             query?: never;
@@ -8703,9 +9190,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["FirstAlertTriggeredEvent"];
             };
         };
         responses: {

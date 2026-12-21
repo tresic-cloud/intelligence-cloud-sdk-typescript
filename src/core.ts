@@ -64,6 +64,26 @@ export function warnAfterCallDeprecated(method: string, replacement: string, qui
   else if (typeof console !== "undefined") console.warn(`DeprecationWarning: ${text}`);
 }
 
+const firstAlertWarned = new Set<string>();
+/**
+ * Warn that `method`, a First Alert configuration webhook method, is deprecated in favour of `replacement`
+ * (a webhook carrying `first_alert_triggered`): a `DeprecationWarning` (code `IC_FIRST_ALERT_WEBHOOK`), once
+ * per method per process. Silent for a client made with `quietDeprecations`.
+ * @internal
+ */
+export function warnFirstAlertDeprecated(method: string, replacement: string, quiet: boolean): void {
+  if (quiet || firstAlertWarned.has(method)) return;
+  firstAlertWarned.add(method);
+  const text =
+    `${method} is deprecated: the First Alert webhook address (webhook_url and test-webhook on the First Alert ` +
+    `configuration) moves onto the webhook routes; the old field and route will be removed no sooner than 90 days ` +
+    `after the notice, in a new major SDK version. Use ${replacement} with a webhook carrying first_alert_triggered ` +
+    `instead (see https://docs.intelligence.cloud/sdk/events). The monitored numbers stay on the First Alert configuration.`;
+  const p = (globalThis as { process?: { emitWarning?: (m: string, o: { type: string; code: string }) => void } }).process;
+  if (p && typeof p.emitWarning === "function") p.emitWarning(text, { type: "DeprecationWarning", code: "IC_FIRST_ALERT_WEBHOOK" });
+  else if (typeof console !== "undefined") console.warn(`DeprecationWarning: ${text}`);
+}
+
 // ---------------------------------------------------------------- typing helpers
 type Camel<S extends string> = S extends `${infer A}_${infer B}` ? `${A}${Capitalize<Camel<B>>}` : S;
 type Loose<V> = V extends string ? V | Date : V;

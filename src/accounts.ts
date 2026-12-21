@@ -2475,8 +2475,8 @@ export class Accounts {
           await c.intelligence.saveAfterCallWebhook(t.locationId, hook.webhook_url, false);
           out.webhooksPaused.push(t.locationId);
         }
-        if (await c.intelligence.getFirstAlertWebhook(t.locationId)) {
-          await c.intelligence.setFirstAlertWebhook(t.locationId, null);
+        if (await c.intelligence.firstAlertWebhook(t.locationId)) {
+          await c.intelligence.saveFirstAlertWebhook(t.locationId, null);
           out.firstAlertWebhooksCleared.push(t.locationId);
         }
       }

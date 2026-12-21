@@ -219,15 +219,17 @@ Use these for look-ups. Alerts as they fire arrive on the [First Alert webhook](
 | `getAfterCallWebhook(locationId)` | any | **Deprecated** (use `webhooks.listLocationWebhooks`). The location's After Call webhook, or `null` |
 | `setAfterCallWebhook(locationId, url, enabled = true)` | admin | **Deprecated** (use `webhooks.createLocationWebhook` / `updateWebhook`). One HTTPS URL per location. `enabled: false` pauses it (there is no delete) |
 | `testAfterCallWebhook(locationId)` | admin | **Deprecated** (use `webhooks.testWebhook`). Sends the test event to the saved URL. Returns `{ success, http_status }` |
-| `getFirstAlertWebhook(locationId)` | admin | The location alert webhook URL, or `null` |
-| `setFirstAlertWebhook(locationId, url \| null)` | admin | Read → merge → write, so monitored numbers are kept |
-| `testFirstAlertWebhook(locationId, url?)` | admin | Returns `{ success, http_status }` |
+| `getFirstAlertWebhook(locationId)` | admin | **Deprecated** (use `webhooks.listLocationWebhooks`: the webhook carrying `first_alert_triggered`). The location alert webhook URL, or `null` |
+| `setFirstAlertWebhook(locationId, url \| null)` | admin | **Deprecated** (use `webhooks.createLocationWebhook` / `updateWebhook` / `deleteWebhook`). Read → merge → write, so monitored numbers are kept |
+| `testFirstAlertWebhook(locationId, url?)` | admin | **Deprecated** (use `webhooks.testWebhook`). Returns `{ success, http_status }` |
 
-The three After Call methods use the routes `/locations/{id}/after-call/automation`, which are deprecated: they keep working until at least 5 April 2027 (the `Sunset` date their replies carry once outbound webhooks are on). Each one emits a `DeprecationWarning` (`IC_AFTER_CALL_WEBHOOK`) the first time it is called in a process, naming its replacement; `accounts.offboardCustomer` uses the route without warning. Move to [Outbound webhooks](#outbound-webhooks-signing-secrets-and-the-delivery-log), which add signing secrets, a delivery log and resend. The First Alert methods are unchanged.
+The three After Call methods use the routes `/locations/{id}/after-call/automation`, which are deprecated: they keep working until at least 5 April 2027 (the `Sunset` date their replies carry once outbound webhooks are on). Each one emits a `DeprecationWarning` (`IC_AFTER_CALL_WEBHOOK`) the first time it is called in a process, naming its replacement; `accounts.offboardCustomer` uses the route without warning. Move to [Outbound webhooks](#outbound-webhooks-signing-secrets-and-the-delivery-log), which add signing secrets, a delivery log and resend.
+
+The three First Alert methods, and `firstAlert.testFirstAlertWebhook` and `firstAlert.setWebhookUrl`, use the `webhook_url` field of the First Alert configuration and its `test-webhook` route, which are deprecated the same way now that the First Alert location address is a webhook carrying `first_alert_triggered`: each emits a `DeprecationWarning` (`IC_FIRST_ALERT_WEBHOOK`) once per process, and they keep working until they are removed, no sooner than 90 days after the notice, in a new major SDK version. `getFirstAlertConfig`, `saveFirstAlertConfig` and the monitored-number helpers stay: only the `webhook_url` field is deprecated.
 
 ## Outbound webhooks: signing secrets and the delivery log
 
-One webhook model for every event Intelligence Cloud sends to your systems. A location's After Call webhook is the first kind. These methods are on `client.webhooks` and need the `calls:write` scope: an API key with it, or a reseller admin, customer admin, or location admin login (location admins for their own locations). Frontline and reseller support logins get 403. **The routes answer 404 until outbound webhooks are switched on for your platform**; until then use the After Call methods above.
+One webhook model for every event Intelligence Cloud sends to your systems: a location's After Call (`end_of_call_summary`) and First Alert (`first_alert_triggered`) webhooks, and a frontline user's personal webhooks (below). These methods are on `client.webhooks` and need the `calls:write` scope: an API key with it, or a reseller admin, customer admin, or location admin login (location admins for their own locations). Frontline and reseller support logins get 403. **The routes answer 404 until outbound webhooks are switched on for your platform**; until then use the After Call methods above.
 
 | Method | Route | Does |
 |---|---|---|
@@ -244,7 +246,7 @@ One webhook model for every event Intelligence Cloud sends to your systems. A lo
 | `getWebhookDelivery(webhookId, deliveryId)` | `GET …/deliveries/{id}` | One delivery with its `attempts`, oldest first |
 | `resendWebhookDelivery(webhookId, deliveryId)` | `POST …/deliveries/{id}/attempts` | Sends it again (202): same `webhook-id`, same body, signed with the current secret. 409 while it is still `waiting` or `sending`, once its body was cleared after 30 days, or when the webhook is off. At most 30 an hour |
 
-- `events` is `["end_of_call_summary"]` today. `first_alert_triggered` is refused with 422 `EVENT_NOT_SUPPORTED` until First Alert moves onto this model. A location has one webhook per event: a second gets 409 (`ConflictError`).
+- `events` is `["end_of_call_summary"]` or `["first_alert_triggered"]`. `first_alert_triggered` is refused with 422 `EVENT_NOT_SUPPORTED` until your platform has First Alert on this model; until then keep the First Alert methods above. A First Alert location webhook needs `alert_rules:read` to read and `alert_rules:update` to change. A location has one webhook per event: a second gets 409 (`ConflictError`).
 - **Treat a signing secret like a password.** Put it straight into your secret store; never log it or print the reply that carries it. Create and view replies are sent with `Cache-Control: no-store`.
 - **Replacing a secret:** call `createWebhookSigningSecret`, deploy the new secret to your receiver, and you are done. For 24 hours every delivery carries two signatures, one per secret, so a receiver holding either one verifies.
 - `createLocationWebhook`, `testWebhook` and `resendWebhookDelivery` are never repeated after a 5xx or a lost answer (reads, updates and deletes are, as described under "Retries"); read the webhook or the delivery log before you try again.
@@ -252,6 +254,22 @@ One webhook model for every event Intelligence Cloud sends to your systems. A lo
 - A delivery's `id` is the `webhook-id` header your receiver saw. `subject_id` is the call id. `last_error_class` is one of `timeout`, `connect`, `tls`, `blocked_address`, `redirect`, `unknown_outcome`, `http_4xx`, `http_5xx`. The body sent is never returned.
 - `receiver_drops_duplicates: true` tells the platform your receiver drops repeats by `webhook-id`, so a request that was sent but got no answer may be sent again.
 - Errors: 404 `NotFoundError` (unknown, another tenant's, or the routes are off), 409 `ConflictError`, 422 `ValidationError` (a URL that is not HTTPS or points at a private address), 429 `RateLimitError`, 503 `ApiError` with code `SIGNING_UNAVAILABLE` (nothing was sent).
+
+### Personal webhooks
+
+A frontline user can have their own First Alert and After Call webhooks (`owner.type` `"user"`). A personal First Alert webhook receives the alerts that user would get by email (a rule of one of their groups fired on a call they were on); a personal After Call webhook receives the calls the user can see. The user's email settings do not apply: the webhook's own `enabled` decides. Once created, a personal webhook uses the same `getWebhook`, `updateWebhook`, `deleteWebhook`, signing-secret, `testWebhook` and delivery-log methods; a frontline user may call them on their own personal webhooks.
+
+| Method | Route | Does |
+|---|---|---|
+| `listUserWebhooks(locationId, userId)` | `GET /locations/{id}/users/{userId}/webhooks` | A person's webhooks (admin: `calls:read`, plus `first-alert:read` for `first_alert_triggered`). The person must be assigned to the location |
+| `createUserWebhook(locationId, userId, { url, events, enabled?, receiver_drops_duplicates? })` | `POST /locations/{id}/users/{userId}/webhooks` | Creates one for them (admin: `calls:write`, plus `first-alert:write`); the reply carries the first `signing_secret` |
+| `listMyWebhooks()` | `GET /me/webhooks` | The signed-in person's own webhooks |
+| `createMyWebhook({ url, events, enabled?, receiver_drops_duplicates? })` | `POST /me/webhooks` | Creates one for the signed-in person |
+
+- **Frontline users only.** Creating a personal webhook for a person whose role is not `frontline_user`, or switching one on with `updateWebhook(webhookId, { enabled: true })`, throws `ValidationError` with `code === "WEBHOOK_OWNER_NOT_ELIGIBLE"` (422). Reading, switching off and deleting stay allowed, so a webhook kept after its person's role changed can be removed; it receives nothing.
+- **`listMyWebhooks` and `createMyWebhook` need a signed-in person, not an API key**: a key is not a person. With an API key the client throws `ApiKeyNotAllowedError` before sending anything (the platform answers 403 `API_KEY_NOT_ALLOWED` the same way). The only sign-in this SDK has besides a key is the deprecated email and password, retired on 31 March 2027, so a person normally manages their own webhooks in the web app, and an integration uses `listUserWebhooks` / `createUserWebhook` with an admin's key.
+- One webhook per event per person (409 `ConflictError`). The same URL for both events is two webhooks. `createUserWebhook` and `createMyWebhook` are never repeated after a 5xx or a lost answer.
+- For a company whose email content policy is restricted, a personal webhook receives the restricted body (`content: "restricted"`, see "Receiving the First Alert webhook"). A location webhook always receives the full body.
 
 ```ts
 const { data: hook } = await admin.webhooks.createLocationWebhook(locationId, {
@@ -308,6 +326,7 @@ Each processed call at the location is POSTed to the URL (`type: "end_of_call_su
 - Answer 2xx within 2 seconds and do the work after responding. Redirects count as failures.
 - Answer 2xx to event types you don't handle (`isUnknownEvent`) and ignore them. Answer 400 only for a body that isn't JSON, 413 for a body over 256 KB, 404 for a wrong token.
 - Treat the event as a notification: read the call with `getCall(event.call.id)` before you write anything from it into another system. A 404 means drop it.
+- A personal After Call webhook's event is the location event plus `recipient` (`{ user_id }`). For a company whose email content policy is restricted it also carries `content: "restricted"` and leaves out the caller's and callee's names and numbers and `summary` (`isRestricted(event)` is then true). A location webhook's event has neither field.
 - Three attempts in all, then the delivery is dropped.
 - **Store by call id and upsert.** The same call can arrive again (retries, calls with several legs), and **a later delivery can carry newer data**: it replaces the earlier one. Store each delivery durably under `upsertKey(event)` (the call id) before acknowledging. Never drop a delivery because its call id was seen before.
 - **Check, compare, store, remember.** `Deduplicator.seen(event)` only checks whether this exact delivery was remembered; `remember(event)` records it and is called **after** your durable write. In order: parse, then if `seen(event)` answer 2xx, then load what is stored under `upsertKey(event)`, then if `isOlder(event, stored)` call `remember(event)` and answer 2xx without storing, else upsert, then `remember(event)`, then answer 2xx. If the write fails, answer 5xx and do not remember: the sender's retry is then processed. `isOlder(event, stored)` compares the events' own `timestamp` fields (`stored` is the stored event, its body or its timestamp; false when either has none). **Ordering relies on the event's timestamp; when two deliveries carry the same timestamp, the later arrival wins.** Without the comparison, a v1 that failed to store and is retried after v2 was stored would overwrite newer data with older. An exact re-delivery is the same event type, location and call id with the same content (a SHA-256 of the canonical JSON body, because the payload carries no version marker); a later delivery with newer data is not seen. **Limits of the check.** Two identical deliveries that arrive at the same moment can both be "not seen" (neither is remembered yet): that is harmless because storing is an upsert. A delivery that differs from an earlier one only in a field the published event does not list is treated as a duplicate, because unlisted fields are dropped before the key is made. `seen` and `remember` take an event, a parsed body or the raw request body (which must be I-JSON: valid UTF-8, no lone surrogates, no repeated key in one object, only finite numbers; the parsers refuse anything else); a plain id is refused (`InvalidRequestError`), because an id alone cannot tell newer data apart.
@@ -343,7 +362,15 @@ The Next.js route handler in `examples/nextjs/app/api/ic-webhook/[token]/route.t
 
 Webhooks are how your integration hears about new calls and alerts: the After Call webhook for every call, the First Alert webhook for each alert as it fires. Subscribe to them; don't poll the API for new data.
 
-The First Alert webhook posts the alert that fired: the alert id, the rule, the location, the call and the time. **The First Alert payload is not final yet.** `parseFirstAlertEvent` returns a `FirstAlertEvent`: `alertId` (letters, digits, `-` and `_`, at most 128 characters, kept as sent, under `alert_id`, else `alert.id`, else `id`; the first present decides, and anything else is refused), and `rule`, `locationId`, `callId` and `timestamp` when the delivery carries them in the shapes known today; `raw` holds the whole payload. Take the alert id, answer 2xx at once, then fetch the alert and its call with a login that is in every alert group:
+The First Alert webhook posts the alert that fired (`type: "first_alert_triggered"`): the alert, every rule that fired, the location, the call and the time. `parseFirstAlertEvent` returns a `FirstAlertEvent`:
+
+- `alertId` (letters, digits, `-` and `_`, at most 128 characters, kept as sent, under `alert_id`, else `alert.id`, else `id`; the first present decides, and anything else is refused), and `rule` (the highest-priority rule's name, `alert.rule_name`), `locationId`, `callId` and `timestamp` when the delivery carries them; `raw` holds the whole payload. Bodies in the shape sent before First Alert moved onto the webhook routes parse as they always did.
+- `rules`: `FirstAlertRule[]` (`id`, `name`, `priority`: `critical`, `high`, `medium` or `low`, and `matched`, the conditions that matched, for example `Sentiment < -40`), highest priority first; empty when the body has none.
+- `recipient`: `{ userId }` on a personal webhook's event; `null` on a location webhook's.
+- `content`: `"restricted"` for a personal webhook of a company whose email content policy is restricted, else `"full"` (`event.restricted`, or `isRestricted(event)`, as a boolean). A restricted body keeps the alert (id, status, time, link, rule names and priorities) and the call's id, direction, duration and start time, and leaves out names, numbers, matched conditions, sentiment, summary, keywords and topics.
+- Printing or serialising the event shows only the alert id and time.
+
+Take the alert id, answer 2xx at once, then fetch the alert and its call with a login that is in every alert group:
 
 ```ts
 const event = parseFirstAlertEvent(await request.text());       // WebhookPayloadError (400): no valid alert id
@@ -511,7 +538,7 @@ await admin.firstAlert.updateAlertRule(locationId, ruleId, { enabled: true });
 | `locations` | `listVerticals` `listCompanyLocations` `iterCompanyLocations` `createLocation` `getLocation` `updateLocation` `deactivateLocation` `reactivateLocation` · helpers `addProducts` `removeProducts` `findLocation` |
 | `groups` | `listUserGroups` `iterUserGroups` `createUserGroup` `getUserGroup` `updateUserGroup` `deleteUserGroup` `getUserGroupMembership` `setUserGroupMembership` · helpers `addMembers` `removeMembers` `userGroupIds` `addUserToGroups` `removeUserFromGroups` `findGroup` |
 | `connectors` | `listConnectorTypes` `testConnector` `listLocationConnectors` `iterLocationConnectors` `createConnector` `getConnector` `updateConnector` `deactivateConnector` `reactivateConnector` `listCompanyConnectors` `iterCompanyConnectors` · helpers `waitForStatus` `findConnector` |
-| `firstAlert` | `listAlertRules` `iterAlertRules` `createAlertRule` `getAlertRule` `updateAlertRule` `deleteAlertRule` `duplicateAlertRule` `getFirstAlertConfig` `saveFirstAlertConfig` `testFirstAlertWebhook` `getAlertNotificationPreferences` `setAlertEmailPreferences` `setAlertDigestPreferences` · helpers `addMonitoredNumbers` `removeMonitoredNumbers` `setMonitoredNumbers` `setWebhookUrl` `addRuleGroups` `removeRuleGroups` `findRule` |
+| `firstAlert` | `listAlertRules` `iterAlertRules` `createAlertRule` `getAlertRule` `updateAlertRule` `deleteAlertRule` `duplicateAlertRule` `getFirstAlertConfig` `saveFirstAlertConfig` `getAlertNotificationPreferences` `setAlertEmailPreferences` `setAlertDigestPreferences` · helpers `addMonitoredNumbers` `removeMonitoredNumbers` `setMonitoredNumbers` `addRuleGroups` `removeRuleGroups` `findRule` · deprecated `testFirstAlertWebhook` `setWebhookUrl` |
 | `insightsHub` | `getInsightsHubSetup` `saveInsightsHubSetup` `updateInsightsHubSetup` `getInsightsHubConfig` `updateInsightsHubConfig` `getUserInsightsHubAccess` · helpers `addNumbers` `removeNumbers` `setNumbers` `addGroups` `removeGroups` |
 | `users` | `listCompanyUsers` `iterCompanyUsers` `createCompanyUser` `getCompanyUser` `updateCompanyUser` `deactivateCompanyUser` `reactivateCompanyUser` `resendInvitation` `resetPassword` `getUserNumberMappings` `setUserNumberMappings` `listLocationUsers` `iterLocationUsers` `getLocationUser` · helpers `findUserByEmail` `addLocations` `removeLocations` `userNumbers` `addNumbers` `removeNumbers` `setNumbers` `replaceNumber` |
 | `afterCallSettings` | `getUserAfterCallSettings` `updateUserAfterCallSettings` |
@@ -520,7 +547,7 @@ await admin.firstAlert.updateAlertRule(locationId, ruleId, { enabled: true });
 | `alerts` | `listAlerts` `iterAlerts` `getAlertsDashboard` |
 | `tasks` | `listTasks` `iterTasks` |
 | `insights` | `getInsightsDashboard` `listTopicCalls` `iterTopicCalls` |
-| `webhooks` | `listLocationWebhooks` `createLocationWebhook` `getWebhook` `updateWebhook` `deleteWebhook` `listWebhookSigningSecrets` `createWebhookSigningSecret` `getWebhookSigningSecret` `testWebhook` `listWebhookDeliveries` `iterWebhookDeliveries` `getWebhookDelivery` `resendWebhookDelivery` · deprecated `getAfterCallWebhook` `saveAfterCallWebhook` `testAfterCallWebhook` |
+| `webhooks` | `listLocationWebhooks` `createLocationWebhook` `listUserWebhooks` `createUserWebhook` `listMyWebhooks` `createMyWebhook` `getWebhook` `updateWebhook` `deleteWebhook` `listWebhookSigningSecrets` `createWebhookSigningSecret` `getWebhookSigningSecret` `testWebhook` `listWebhookDeliveries` `iterWebhookDeliveries` `getWebhookDelivery` `resendWebhookDelivery` · deprecated `getAfterCallWebhook` `saveAfterCallWebhook` `testAfterCallWebhook` |
 
 What the SDK does for you on these:
 
@@ -678,6 +705,9 @@ That table is the whole supported surface; anything else on `FakeAPI` starts wit
 - Nothing you use today changes. `getAfterCallWebhook`, `setAfterCallWebhook` and `testAfterCallWebhook` (and `webhooks.getAfterCallWebhook`, `saveAfterCallWebhook`, `testAfterCallWebhook`) are deprecated: they keep working until at least 5 April 2027, and each emits a `DeprecationWarning` (`IC_AFTER_CALL_WEBHOOK`) once per process. Once outbound webhooks are on for your platform, move to `client.webhooks.listLocationWebhooks` / `createLocationWebhook` / `updateWebhook` / `testWebhook`; your existing After Call webhook is already listed there, with its signing secret.
 - When signing is on, verify each delivery with `verifyWebhook` and de-duplicate on `webhook-id`.
 - New error: `WebhookSignatureError` (`reason`).
+- `FirstAlertEvent` gains `rules`, `recipient`, `content` and `restricted`; the After Call event type gains the optional `recipient` and `content`. Bodies without them read as before (no rules, no recipient, `"full"`). New: `isRestricted(event)`.
+- `getFirstAlertWebhook`, `setFirstAlertWebhook`, `testFirstAlertWebhook` (on the client and `client.intelligence`) and `firstAlert.testFirstAlertWebhook` and `firstAlert.setWebhookUrl` are deprecated: each emits a `DeprecationWarning` (`IC_FIRST_ALERT_WEBHOOK`) once per process. Once your platform has First Alert on the webhook routes, move to a location webhook carrying `first_alert_triggered`; they are removed no sooner than 90 days after the notice, in a new major SDK version. The monitored-number helpers are unchanged.
+- New: personal webhooks (`listUserWebhooks`, `createUserWebhook`, `listMyWebhooks`, `createMyWebhook`). A refused owner is `ValidationError` with code `WEBHOOK_OWNER_NOT_ELIGIBLE`.
 
 ## Upgrading from 0.3
 
