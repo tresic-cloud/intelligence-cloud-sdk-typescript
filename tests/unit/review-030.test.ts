@@ -327,7 +327,7 @@ describe("links, alerts and the fake's surface", () => {
     const proto = Object.getOwnPropertyNames(Object.getPrototypeOf(api)).filter((n) => !n.startsWith("_") && n !== "constructor");
     const own = Object.keys(api).filter((n) => !n.startsWith("_") && n !== "fetch"); // fetch is the client's wiring (internal)
     const allowed = [
-      "client", "seedCustomer", "seedCalls", "settleConnector", "failNext", "failWrite", "networkDown", "rateLimit", "expireAccessTokens", "writes", "writesSince",
+      "client", "newApiKey", "seedCustomer", "seedCalls", "settleConnector", "failNext", "failWrite", "networkDown", "rateLimit", "expireAccessTokens", "writes", "writesSince",
       "count", "resetLog", "authLog", "products", "numbers", "faNumbers", "ihNumbers", "groupMembers", "requests", "connectorOutcome", "toJSON",
     ];
     for (const n of [...proto, ...own]) expect(allowed, `${n} is not in the supported surface`).toContain(n);

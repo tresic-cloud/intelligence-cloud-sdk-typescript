@@ -1930,8 +1930,10 @@ export class Accounts {
   /**
    * Add the customer's integration (data-reading) user across every team: password sign-in, tagged
    * `department: "integration"`, all three products, the alert groups and Insights Hub Access, alert
-   * email off, every team's lines. Later Base Users' lines are added to it. The company needs MFA off
-   * (`CustomerSpec.mfaOff`) for it to sign in.
+   * email off, every team's lines. Later Base Users' lines are added to it. It is a frontline user: it
+   * signs in to the web app and creates its own API key on the API Keys page, and your integration reads its
+   * conversation data with that key. Its email and password still work in the SDK until 31 March 2027
+   * (deprecated); for that the company needs MFA off (`CustomerSpec.mfaOff`).
    */
   async addIntegrationUser(customer: CustomerArg, person: PersonSpec, options: { invite?: boolean } = {}): Promise<Member> {
     checkCustomerRef(customer);
