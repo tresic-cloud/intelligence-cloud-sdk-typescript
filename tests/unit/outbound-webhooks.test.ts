@@ -443,8 +443,8 @@ describe("the After Call routes are deprecated", () => {
     }
   });
 
-  it("the First Alert webhook helpers are not deprecated", () => {
-    expect(docBefore(intelligence, "  async getFirstAlertWebhook(")).not.toMatch(/@deprecated/);
+  it("the First Alert webhook helpers are deprecated since First Alert moved onto the webhook routes (IDB-3510)", () => {
+    expect(docBefore(intelligence, "  async getFirstAlertWebhook(")).toMatch(/@deprecated Use `client\.webhooks\.listLocationWebhooks/);
   });
 
   it("the deprecated routes still work", async () => {

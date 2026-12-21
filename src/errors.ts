@@ -86,7 +86,8 @@ export class AuthError extends ApiError {}
 /**
  * 403 `API_KEY_NOT_ALLOWED`: the request is not available with an API key (sign-in, the MFA settings, and a few
  * catalogue reads). `operation` names it as `<METHOD> <path template>`, and so does `message`. The client
- * throws it before sending only for requests no key will ever make (sign-in, MFA settings); otherwise it comes
+ * throws it before sending only for requests no key will ever make (sign-in, MFA settings, a person's own
+ * webhooks on `/me/webhooks`); otherwise it comes
  * from the platform's answer. Do it in the Admin UI.
  */
 export class ApiKeyNotAllowedError extends ApiError {

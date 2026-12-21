@@ -1,4 +1,4 @@
-import { Core, warnAfterCallDeprecated, type AuthMethod, type BodyOf, type ClientOptions, type ItemOf, type ResponseOf } from "./core.js";
+import { Core, warnAfterCallDeprecated, warnFirstAlertDeprecated, type AuthMethod, type BodyOf, type ClientOptions, type ItemOf, type ResponseOf } from "./core.js";
 import { ConflictError, ConnectorError, ConnectorTimeoutError, InvalidRequestError, ValidationError } from "./errors.js";
 import type { components } from "./generated/openapi.js";
 import {
@@ -174,7 +174,7 @@ export class Client {
   readonly alerts;
   readonly tasks;
   readonly insights;
-  /** Outbound webhooks: location webhooks, signing secrets, test sends, the delivery log and resend. */
+  /** Outbound webhooks: location webhooks, a person's personal webhooks (`listUserWebhooks`, `createUserWebhook`; signed in as that person, `listMyWebhooks`, `createMyWebhook`, which no API key may call), signing secrets, test sends, the delivery log and resend. */
   readonly webhooks: WebhooksNamespace;
   /** Conversation intelligence helpers (frontline credentials: a frontline user's own API key, or their email and password, deprecated). */
   readonly intelligence: Intelligence;
@@ -442,9 +442,31 @@ export class Client {
             numbers,
           ),
         })),
-      /** Set (null clears) the location alert webhook URL, keeping the monitored numbers. */
-      setWebhookUrl: (locationId: string, url: string | null) =>
+      /**
+       * Set (null clears) the location alert webhook URL, keeping the monitored numbers.
+       * @deprecated Use `client.webhooks.createLocationWebhook(locationId, { url, events: ["first_alert_triggered"] })`,
+       * `updateWebhook` or `deleteWebhook`. The `webhook_url` field is removed no sooner than 90 days after the notice, in a new major version.
+       */
+      setWebhookUrl: (locationId: string, url: string | null) => {
+        warnFirstAlertDeprecated(
+          "client.firstAlert.setWebhookUrl",
+          "client.webhooks.createLocationWebhook(locationId, body), updateWebhook(webhookId, body) or deleteWebhook(webhookId)",
+          quiet,
+        );
+        return faSave(locationId, (cfg) => ({ webhook_url: url, connector_mappings: mergeMappings(cfg.connector_mappings, "") }));
+      },
+      /** `setWebhookUrl` without the deprecation warning, for the SDK's own helpers. @internal */
+      saveWebhookUrl: (locationId: string, url: string | null) =>
         faSave(locationId, (cfg) => ({ webhook_url: url, connector_mappings: mergeMappings(cfg.connector_mappings, "") })),
+      /**
+       * Test the alert webhook. `POST /locations/{locationId}/first-alert/config/test-webhook`
+       * @deprecated Use `client.webhooks.testWebhook(webhookId)`: it sends the real event's shape, signed. The route
+       * is removed no sooner than 90 days after the notice, in a new major version.
+       */
+      testFirstAlertWebhook: (locationId: string, body: BodyOf<"testFirstAlertWebhook">) => {
+        warnFirstAlertDeprecated("client.firstAlert.testFirstAlertWebhook", "client.webhooks.testWebhook(webhookId)", quiet);
+        return firstAlert.testFirstAlertWebhook(locationId, body);
+      },
       /** Route a rule to more groups (`group_ids` is a full replacement underneath). */
       addRuleGroups: async (locationId: string, ruleId: string, groupIds: string[]) =>
         firstAlert.updateAlertRule(locationId, ruleId, { group_ids: uniq([...(await ruleGroupIds(locationId, ruleId)), ...groupIds]) }),
@@ -638,7 +660,23 @@ export class Client {
     warnAfterCallDeprecated("client.testAfterCallWebhook", "client.webhooks.testWebhook(webhookId)", this.core.quietDeprecations);
     return this.intelligence.sendAfterCallTest(locationId);
   }
-  getFirstAlertWebhook(locationId: string) { return this.intelligence.getFirstAlertWebhook(locationId); }
-  setFirstAlertWebhook(locationId: string, url: string | null) { return this.intelligence.setFirstAlertWebhook(locationId, url); }
-  testFirstAlertWebhook(locationId: string, url?: string) { return this.intelligence.testFirstAlertWebhook(locationId, url); }
+  /** @deprecated Use `client.webhooks.listLocationWebhooks` (the webhook carrying `first_alert_triggered`). See `Intelligence.getFirstAlertWebhook`. */
+  getFirstAlertWebhook(locationId: string) {
+    warnFirstAlertDeprecated("client.getFirstAlertWebhook", "client.webhooks.listLocationWebhooks(locationId)", this.core.quietDeprecations);
+    return this.intelligence.firstAlertWebhook(locationId);
+  }
+  /** @deprecated Use `client.webhooks.createLocationWebhook`, `updateWebhook` or `deleteWebhook`. See `Intelligence.setFirstAlertWebhook`. */
+  setFirstAlertWebhook(locationId: string, url: string | null) {
+    warnFirstAlertDeprecated(
+      "client.setFirstAlertWebhook",
+      "client.webhooks.createLocationWebhook(locationId, body), updateWebhook(webhookId, body) or deleteWebhook(webhookId)",
+      this.core.quietDeprecations,
+    );
+    return this.intelligence.saveFirstAlertWebhook(locationId, url);
+  }
+  /** @deprecated Use `client.webhooks.testWebhook`. See `Intelligence.testFirstAlertWebhook`. */
+  testFirstAlertWebhook(locationId: string, url?: string) {
+    warnFirstAlertDeprecated("client.testFirstAlertWebhook", "client.webhooks.testWebhook(webhookId)", this.core.quietDeprecations);
+    return this.intelligence.sendFirstAlertTest(locationId, url);
+  }
 }

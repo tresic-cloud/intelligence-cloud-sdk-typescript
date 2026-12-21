@@ -24,7 +24,7 @@ import { MemoryTokenStore, type TokenStore, type Tokens } from "./tokens.js";
 import { isApiKey, refusedWithKey } from "./apikey.js";
 
 export const DEFAULT_BASE_URL = "https://app.intelligence.cloud/api/v1";
-export const SDK_VERSION = "0.5.0";
+export const SDK_VERSION = "0.6.0";
 
 /** How a client signs in: with an API key, or with an email and password (deprecated). */
 export type AuthMethod = "api_key" | "password";
@@ -61,6 +61,26 @@ export function warnAfterCallDeprecated(method: string, replacement: string, qui
     `no sooner than ${AFTER_CALL_SUNSET}. Use ${replacement} instead (see https://docs.intelligence.cloud/sdk/events).`;
   const p = (globalThis as { process?: { emitWarning?: (m: string, o: { type: string; code: string }) => void } }).process;
   if (p && typeof p.emitWarning === "function") p.emitWarning(text, { type: "DeprecationWarning", code: "IC_AFTER_CALL_WEBHOOK" });
+  else if (typeof console !== "undefined") console.warn(`DeprecationWarning: ${text}`);
+}
+
+const firstAlertWarned = new Set<string>();
+/**
+ * Warn that `method`, a First Alert configuration webhook method, is deprecated in favour of `replacement`
+ * (a webhook carrying `first_alert_triggered`): a `DeprecationWarning` (code `IC_FIRST_ALERT_WEBHOOK`), once
+ * per method per process. Silent for a client made with `quietDeprecations`.
+ * @internal
+ */
+export function warnFirstAlertDeprecated(method: string, replacement: string, quiet: boolean): void {
+  if (quiet || firstAlertWarned.has(method)) return;
+  firstAlertWarned.add(method);
+  const text =
+    `${method} is deprecated: the First Alert webhook address (webhook_url and test-webhook on the First Alert ` +
+    `configuration) moves onto the webhook routes; the old field and route will be removed no sooner than 90 days ` +
+    `after the notice, in a new major SDK version. Use ${replacement} with a webhook carrying first_alert_triggered ` +
+    `instead (see https://docs.intelligence.cloud/sdk/events). The monitored numbers stay on the First Alert configuration.`;
+  const p = (globalThis as { process?: { emitWarning?: (m: string, o: { type: string; code: string }) => void } }).process;
+  if (p && typeof p.emitWarning === "function") p.emitWarning(text, { type: "DeprecationWarning", code: "IC_FIRST_ALERT_WEBHOOK" });
   else if (typeof console !== "undefined") console.warn(`DeprecationWarning: ${text}`);
 }
 
@@ -156,7 +176,7 @@ export interface ClientOptions {
    * alerts, tasks, insights) are always reduced to the documented fields.
    */
   keepUnknownFields?: boolean;
-  /** Sent as `User-Agent`. Default `intelligence-cloud-sdk-typescript/0.5.0`. */
+  /** Sent as `User-Agent`. Default `intelligence-cloud-sdk-typescript/0.6.0`. */
   userAgent?: string;
   /** A `fetch` implementation. Default: the global `fetch` (Node 20+, Next.js). Keep certificate verification on in any client you pass. */
   fetch?: typeof fetch;

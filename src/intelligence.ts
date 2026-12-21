@@ -1,5 +1,5 @@
 import type { Client } from "./client.js";
-import { warnAfterCallDeprecated, type BodyOf, type Page, type ResponseOf } from "./core.js";
+import { warnAfterCallDeprecated, warnFirstAlertDeprecated, type BodyOf, type Page, type ResponseOf } from "./core.js";
 import { InvalidRequestError, FrontlineRequiredError } from "./errors.js";
 import type { components } from "./generated/openapi.js";
 import { OPERATIONS, type OperationId } from "./generated/spec.js";
@@ -453,26 +453,59 @@ export class Intelligence {
     return { success: Boolean(d.success), http_status: d.http_status ?? null };
   }
 
-  /** The location's First Alert webhook URL, or null. */
+  /**
+   * The location's First Alert webhook URL, or null.
+   * @deprecated Use `client.webhooks.listLocationWebhooks(locationId)` and take the webhook whose `events` include
+   * `first_alert_triggered`. The route's `webhook_url` is removed no sooner than 90 days after the notice, in a new major version.
+   */
   async getFirstAlertWebhook(locationId: string): Promise<string | null> {
-    return (await this.c.firstAlert.getFirstAlertConfig(locationId)).data?.webhook_url ?? null;
+    warnFirstAlertDeprecated("client.intelligence.getFirstAlertWebhook", "client.webhooks.listLocationWebhooks(locationId)", this.quiet);
+    return this.firstAlertWebhook(locationId);
+  }
+
+  /** `getFirstAlertWebhook` without the deprecation warning, for the SDK's own helpers. @internal */
+  async firstAlertWebhook(locationId: string): Promise<string | null> {
+    return (await this.c.core.call("getFirstAlertConfig", [locationId], {}) as ResponseOf<"getFirstAlertConfig">).data?.webhook_url ?? null;
   }
 
   /**
    * Set (or, with null, clear) the location's First Alert webhook URL. Read → merge → write: the
    * configuration PUT would otherwise clear the monitored numbers.
+   * @deprecated Use `client.webhooks.createLocationWebhook(locationId, { url, events: ["first_alert_triggered"] })`,
+   * `updateWebhook(webhookId, ...)`, or `deleteWebhook(webhookId)` to clear it. Removed no sooner than 90 days after the notice, in a new major version.
    */
   async setFirstAlertWebhook(locationId: string, url: string | null) {
-    pathArg(locationId, "locationId");
-    if (url !== null && (typeof url !== "string" || !/^https:\/\//i.test(url))) throw new InvalidRequestError("The webhook URL must use HTTPS.");
-    return (await this.c.firstAlert.setWebhookUrl(locationId, url)).data ?? {};
+    warnFirstAlertDeprecated(
+      "client.intelligence.setFirstAlertWebhook",
+      "client.webhooks.createLocationWebhook(locationId, body), updateWebhook(webhookId, body) or deleteWebhook(webhookId)",
+      this.quiet,
+    );
+    return this.saveFirstAlertWebhook(locationId, url);
   }
 
-  /** Send a test request to `url` (default: the saved URL). Returns only success and your endpoint's status. */
+  /** `setFirstAlertWebhook` without the deprecation warning, for the SDK's own helpers. @internal */
+  async saveFirstAlertWebhook(locationId: string, url: string | null) {
+    pathArg(locationId, "locationId");
+    if (url !== null && (typeof url !== "string" || !/^https:\/\//i.test(url))) throw new InvalidRequestError("The webhook URL must use HTTPS.");
+    return (await this.c.firstAlert.saveWebhookUrl(locationId, url)).data ?? {};
+  }
+
+  /**
+   * Send a test request to `url` (default: the saved URL). Returns only success and your endpoint's status.
+   * @deprecated Use `client.webhooks.testWebhook(webhookId)`: it sends the real event's shape, signed. Removed no sooner than 90 days after the notice,
+   * in a new major version.
+   */
   async testFirstAlertWebhook(locationId: string, url?: string): Promise<WebhookTestResult> {
-    const target = url ?? (await this.getFirstAlertWebhook(locationId));
+    warnFirstAlertDeprecated("client.intelligence.testFirstAlertWebhook", "client.webhooks.testWebhook(webhookId)", this.quiet);
+    return this.sendFirstAlertTest(locationId, url);
+  }
+
+  /** `testFirstAlertWebhook` without the deprecation warning. @internal */
+  async sendFirstAlertTest(locationId: string, url?: string): Promise<WebhookTestResult> {
+    const target = url ?? (await this.firstAlertWebhook(locationId));
     if (!target) throw new InvalidRequestError("No First Alert webhook URL is set for this location; pass one.");
-    const d = (await this.c.firstAlert.testFirstAlertWebhook(locationId, { url: target })).data ?? {};
+    const body: BodyOf<"testFirstAlertWebhook"> = { url: target };
+    const d = ((await this.c.core.call("testFirstAlertWebhook", [locationId], { body })) as ResponseOf<"testFirstAlertWebhook">).data ?? {};
     return { success: Boolean(d.success), http_status: d.status_code ?? null };
   }
 }

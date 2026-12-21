@@ -171,7 +171,10 @@ export function makeFirstAlert(c: Core) {
     getFirstAlertConfig: (locationId: string): Promise<ResponseOf<"getFirstAlertConfig">> => c.call("getFirstAlertConfig", [locationId], {  }),
     /** Set monitored numbers and the alert webhook. `PUT /locations/{locationId}/first-alert/config` */
     saveFirstAlertConfig: (locationId: string, body: BodyOf<"saveFirstAlertConfig">): Promise<ResponseOf<"saveFirstAlertConfig">> => c.call("saveFirstAlertConfig", [locationId], { body }),
-    /** Test the alert webhook. `POST /locations/{locationId}/first-alert/config/test-webhook` */
+    /**
+     * Test the alert webhook. `POST /locations/{locationId}/first-alert/config/test-webhook`
+     * @deprecated Use `testWebhook`.
+     */
     testFirstAlertWebhook: (locationId: string, body: BodyOf<"testFirstAlertWebhook">): Promise<ResponseOf<"testFirstAlertWebhook">> => c.call("testFirstAlertWebhook", [locationId], { body }),
     /** Read a user's alert email and digest. `GET /locations/{locationId}/users/{userId}/first-alert/notification-preferences` */
     getAlertNotificationPreferences: (locationId: string, userId: string): Promise<ResponseOf<"getAlertNotificationPreferences">> => c.call("getAlertNotificationPreferences", [locationId, userId], {  }),
@@ -317,6 +320,14 @@ export function makeWebhooks(c: Core) {
     listLocationWebhooks: (locationId: string): Promise<ResponseOf<"listLocationWebhooks">> => c.call("listLocationWebhooks", [locationId], {  }),
     /** Create a location webhook. `POST /locations/{locationId}/webhooks` */
     createLocationWebhook: (locationId: string, body: BodyOf<"createLocationWebhook">): Promise<ResponseOf<"createLocationWebhook">> => c.call("createLocationWebhook", [locationId], { body }),
+    /** List a person's webhooks. `GET /locations/{locationId}/users/{userId}/webhooks` */
+    listUserWebhooks: (locationId: string, userId: string): Promise<ResponseOf<"listUserWebhooks">> => c.call("listUserWebhooks", [locationId, userId], {  }),
+    /** Create a personal webhook for a person. `POST /locations/{locationId}/users/{userId}/webhooks` */
+    createUserWebhook: (locationId: string, userId: string, body: BodyOf<"createUserWebhook">): Promise<ResponseOf<"createUserWebhook">> => c.call("createUserWebhook", [locationId, userId], { body }),
+    /** List your own webhooks. `GET /me/webhooks` */
+    listMyWebhooks: (): Promise<ResponseOf<"listMyWebhooks">> => c.call("listMyWebhooks", [], {  }),
+    /** Create your own personal webhook. `POST /me/webhooks` */
+    createMyWebhook: (body: BodyOf<"createMyWebhook">): Promise<ResponseOf<"createMyWebhook">> => c.call("createMyWebhook", [], { body }),
     /** Read a webhook. `GET /webhooks/{webhookId}` */
     getWebhook: (webhookId: string): Promise<ResponseOf<"getWebhook">> => c.call("getWebhook", [webhookId], {  }),
     /** Change a webhook. `PATCH /webhooks/{webhookId}` */

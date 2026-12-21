@@ -101,15 +101,71 @@ const INSPECT = Symbol.for("nodejs.util.inspect.custom");
 
 const iso = (d: Date) => d.toISOString().replace(/\.000Z$/, "Z");
 
+/** One rule that fired (`alert.rules`, highest priority first). `matched` is empty in a restricted body. */
+export interface FirstAlertRule {
+  readonly id: string | null;
+  readonly name: string | null;
+  /** `critical`, `high`, `medium` or `low`. */
+  readonly priority: string | null;
+  /** The conditions that matched, for example `Sentiment < -40`. */
+  readonly matched: string[];
+}
+
+/** The person a personal webhook belongs to (`recipient` in the body). A location webhook's events carry none. */
+export interface EventRecipient {
+  readonly userId: string;
+}
+
+/**
+ * `"restricted"` for a personal webhook of a company whose email content policy is restricted (no names,
+ * numbers or call content), else `"full"`. A value this SDK does not know is passed on as it came.
+ */
+export type EventContent = "full" | "restricted" | (string & {});
+
+function contentOf(o: Record<string, unknown>): EventContent {
+  return typeof o.content === "string" && o.content ? o.content : "full";
+}
+
+function recipientOf(o: Record<string, unknown>): EventRecipient | null {
+  const r = o.recipient;
+  const id = r && typeof r === "object" && !Array.isArray(r) ? (r as Record<string, unknown>).user_id : undefined;
+  return typeof id === "string" && ID_RE.test(id) ? { userId: id } : null;
+}
+
+function rulesOf(alert: Record<string, unknown>): FirstAlertRule[] {
+  const rules = alert.rules;
+  if (!Array.isArray(rules)) return [];
+  return rules
+    .filter((r): r is Record<string, unknown> => r !== null && typeof r === "object" && !Array.isArray(r))
+    .map((r) => ({
+      id: firstStr(r.id),
+      name: firstStr(r.name),
+      priority: firstStr(r.priority),
+      matched: Array.isArray(r.matched) ? r.matched.filter((m): m is string => typeof m === "string") : [],
+    }));
+}
+
+/**
+ * True when a First Alert or After Call event is the restricted form (`content: "restricted"`): a personal
+ * webhook of a company whose email content policy is restricted. Its names, numbers and call content are
+ * left out.
+ */
+export function isRestricted(event: FirstAlertEvent | AfterCallSummaryEvent): boolean {
+  return isFirstAlertEvent(event) ? event.restricted : (event as { content?: unknown }).content === "restricted";
+}
+
 /**
  * A First Alert delivery. Take the alert id, answer 2xx, then read the alert with
  * `client.conversations.alert(event.alertId)`. Printing it shows only the alert id and time.
  *
- * The First Alert payload is not final. The published schema is an open object (alert id, rule, location,
- * call, time). The parser needs only an alert id: letters, digits, "-" and "_" (at most 128) under
- * `alert_id`, else `alert.id`, else `id`; the first of these present decides. Rule, location, call and
- * time are read from the shapes seen today and are null when absent. `raw` is the whole payload as
- * received, for anything the parser does not read yet.
+ * The parser needs only an alert id: letters, digits, "-" and "_" (at most 128) under `alert_id`, else
+ * `alert.id`, else `id`; the first of these present decides. Rule, location, call and time are read from
+ * the shapes seen so far and are null when absent. `raw` is the whole payload as received.
+ *
+ * The `first_alert_triggered` body also carries every rule that fired, highest priority first (`rules`;
+ * `rule` is the first one's name, `alert.rule_name`), the person a personal webhook belongs to
+ * (`recipient`; null on a location webhook) and the `content` marker (`"restricted"` or `"full"`). An
+ * older body without them reads as no rules, no recipient and `"full"`.
  */
 const EVENT_BRAND = Symbol.for("intelligence-cloud.FirstAlertEvent");
 
@@ -131,8 +187,25 @@ export class FirstAlertEvent {
   readonly isTest: boolean;
   /** The body as received. */
   declare readonly raw: Record<string, unknown>;
+  /** Every rule that fired, highest priority first; empty when the body has none. */
+  declare readonly rules: FirstAlertRule[];
+  /** The personal webhook's person; null on a location webhook. */
+  declare readonly recipient: EventRecipient | null;
+  /** `"restricted"` (a personal webhook of a company with a restricted email content policy) or `"full"`. */
+  declare readonly content: EventContent;
 
-  constructor(f: { alertId: string; rule?: string | null; locationId?: string | null; callId?: string | null; timestamp?: Date | null; isTest?: boolean; raw?: Record<string, unknown> }) {
+  constructor(f: {
+    alertId: string;
+    rule?: string | null;
+    locationId?: string | null;
+    callId?: string | null;
+    timestamp?: Date | null;
+    isTest?: boolean;
+    raw?: Record<string, unknown>;
+    rules?: FirstAlertRule[];
+    recipient?: EventRecipient | null;
+    content?: EventContent;
+  }) {
     this.alertId = f.alertId;
     this.rule = f.rule ?? null;
     this.locationId = f.locationId ?? null;
@@ -140,6 +213,15 @@ export class FirstAlertEvent {
     this.timestamp = f.timestamp ?? null;
     this.isTest = f.isTest ?? false;
     Object.defineProperty(this, "raw", { value: f.raw ?? {}, enumerable: false });
+    // not enumerable, like raw: printing and JSON show only the alert id and time
+    Object.defineProperty(this, "rules", { value: f.rules ?? [], enumerable: false });
+    Object.defineProperty(this, "recipient", { value: f.recipient ?? null, enumerable: false });
+    Object.defineProperty(this, "content", { value: f.content ?? "full", enumerable: false });
+  }
+
+  /** True for the restricted body (`content === "restricted"`). */
+  get restricted(): boolean {
+    return this.content === "restricted";
   }
 
   toString(): string {
@@ -314,6 +396,9 @@ export function parseFirstAlertEvent(
     timestamp: when,
     isTest: data.is_test === true,
     raw: { ...data },
+    rules: rulesOf(alert),
+    recipient: recipientOf(data),
+    content: contentOf(data),
   });
 }
 
