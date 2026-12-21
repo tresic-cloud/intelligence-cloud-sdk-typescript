@@ -1,6 +1,6 @@
 # Intelligence Cloud SDK for TypeScript
 
-`@intelligence-cloud/sdk` 0.5.0 (changes: `CHANGELOG.md`). The partner API for Node.js 20+ and Next.js server code (route handlers, server actions).
+`@intelligence-cloud/sdk` 0.6.0 (changes: `CHANGELOG.md`). The partner API for Node.js 20+ and Next.js server code (route handlers, server actions).
 
 - **Customers** (a reseller admin API key): the account layer, `client.accounts`, creates and maintains a customer on Base User and Base Manager licenses, beside one method per API operation (companies, locations, users, products, connectors, First Alert rules, Insights Hub).
 - **Conversations** (a frontline user's own API key): the conversation layer, `client.conversations`, gives a signed-in person their own calls, tasks and alerts; `client.intelligence` reads calls, transcripts, recording links, alerts, tasks and insights; and the After Call and First Alert webhooks.
@@ -17,11 +17,11 @@ npm install @intelligence-cloud/sdk
 
 The package holds only the compiled SDK and pulls in no dependencies.
 
-Alternative, from the source download: it includes a packed build, `intelligence-cloud-sdk-0.5.0.tgz`.
+Alternative, from the source download: it includes a packed build, `intelligence-cloud-sdk-0.6.0.tgz`.
 
 ```bash
 unzip typescript.zip -d vendor-src          # creates vendor-src/typescript
-npm install ./vendor-src/typescript/intelligence-cloud-sdk-0.5.0.tgz    # from your project
+npm install ./vendor-src/typescript/intelligence-cloud-sdk-0.6.0.tgz    # from your project
 ```
 
 ```ts
@@ -50,7 +50,7 @@ const data = new Client({ apiKey: process.env.IC_USER_API_KEY! });   // a frontl
 - Some requests are not available with an API key: sign-in, the MFA settings (`mfa_enforced` on `updateCompany`, and `getCompaniesMfaSummary`), the product list and the connector types. They throw `ApiKeyNotAllowedError`; `operation` names the request (`"PATCH /companies/{companyId}"`). The client throws it before sending for sign-in and the MFA settings, which no key will ever make; the product and connector-type lists are sent, so they work once the platform opens them to keys. `CustomerSpec.mfaOff` throws it before anything is sent. `logout()` throws `InvalidRequestError`.
 - Keep the key in a secrets manager. Never put it in source code, a repository, a ticket, chat or email. The SDK removes keys from every error message it produces. `client.authMethod` says how a client signs in; the key itself is never exposed.
 
-**Email and password sign-in is deprecated** and will be retired on 31 March 2027. It still works in 0.5.0, and the client emits one `DeprecationWarning` (`IC_PASSWORD_SIGN_IN`) per process. Conversation reads (`client.conversations`, `client.intelligence`) work with a frontline user's own API key; a frontline user's email and password also still work for them until that date. Use either `apiKey` or `email` and `password`, never both.
+**Email and password sign-in is deprecated** and will be retired on 31 March 2027. It still works in 0.6.0, and the client emits one `DeprecationWarning` (`IC_PASSWORD_SIGN_IN`) per process. Conversation reads (`client.conversations`, `client.intelligence`) work with a frontline user's own API key; a frontline user's email and password also still work for them until that date. Use either `apiKey` or `email` and `password`, never both.
 
 Use one client per credential:
 
@@ -700,14 +700,17 @@ That table is the whole supported surface; anything else on `FakeAPI` starts wit
 
 **Strict mode** (`strict: true`) answers with the API's error shape when a request is not what the published spec defines: an unknown path or method (404); an unknown query parameter, or a query value of the wrong type (whole number, true/false), outside its enum or range, or not in its format (uuid, date-time) (400); a body missing a required top-level field, carrying a top-level field the spec does not define, or with a top-level value of the wrong JSON type, outside its enum or not in its format, including each item of a top-level list (422). Formats are the ones the spec names: a whole number is `-?(0|[1-9][0-9]*)`, a date is `YYYY-MM-DD` and a real calendar day, a date-time has seconds, a `T` and `Z` or `±HH:MM` and a real calendar time, a uuid is all lower case or all upper case with hyphens. The spec lists only `netsapiens` as a connector type, so strict mode refuses any other (`strict: false` lets one through). It does **not** check nested objects, rules that join several fields, or how the platform searches and sorts, and it can only refuse what the spec states. Code that passes against it still needs one run against a test company before release.
 
+## Upgrading from 0.5
+
+- Nothing breaks. `FirstAlertEvent` gains `rules`, `recipient`, `content` and `restricted`; the After Call event type gains the optional `recipient` and `content`. Bodies without them read as before (no rules, no recipient, `"full"`). New: `isRestricted(event)`.
+- `getFirstAlertWebhook`, `setFirstAlertWebhook`, `testFirstAlertWebhook` (on the client and `client.intelligence`) and `firstAlert.testFirstAlertWebhook` and `firstAlert.setWebhookUrl` are deprecated: each emits a `DeprecationWarning` (`IC_FIRST_ALERT_WEBHOOK`) once per process. Once your platform has First Alert on the webhook routes, move to a location webhook carrying `first_alert_triggered`; they are removed no sooner than 90 days after the notice, in a new major SDK version. The monitored-number helpers are unchanged.
+- New: personal webhooks (`listUserWebhooks`, `createUserWebhook`, `listMyWebhooks`, `createMyWebhook`). A refused owner is `ValidationError` with code `WEBHOOK_OWNER_NOT_ELIGIBLE`.
+
 ## Upgrading from 0.4
 
 - Nothing you use today changes. `getAfterCallWebhook`, `setAfterCallWebhook` and `testAfterCallWebhook` (and `webhooks.getAfterCallWebhook`, `saveAfterCallWebhook`, `testAfterCallWebhook`) are deprecated: they keep working until at least 5 April 2027, and each emits a `DeprecationWarning` (`IC_AFTER_CALL_WEBHOOK`) once per process. Once outbound webhooks are on for your platform, move to `client.webhooks.listLocationWebhooks` / `createLocationWebhook` / `updateWebhook` / `testWebhook`; your existing After Call webhook is already listed there, with its signing secret.
 - When signing is on, verify each delivery with `verifyWebhook` and de-duplicate on `webhook-id`.
 - New error: `WebhookSignatureError` (`reason`).
-- `FirstAlertEvent` gains `rules`, `recipient`, `content` and `restricted`; the After Call event type gains the optional `recipient` and `content`. Bodies without them read as before (no rules, no recipient, `"full"`). New: `isRestricted(event)`.
-- `getFirstAlertWebhook`, `setFirstAlertWebhook`, `testFirstAlertWebhook` (on the client and `client.intelligence`) and `firstAlert.testFirstAlertWebhook` and `firstAlert.setWebhookUrl` are deprecated: each emits a `DeprecationWarning` (`IC_FIRST_ALERT_WEBHOOK`) once per process. Once your platform has First Alert on the webhook routes, move to a location webhook carrying `first_alert_triggered`; they are removed no sooner than 90 days after the notice, in a new major SDK version. The monitored-number helpers are unchanged.
-- New: personal webhooks (`listUserWebhooks`, `createUserWebhook`, `listMyWebhooks`, `createMyWebhook`). A refused owner is `ValidationError` with code `WEBHOOK_OWNER_NOT_ELIGIBLE`.
 
 ## Upgrading from 0.3
 

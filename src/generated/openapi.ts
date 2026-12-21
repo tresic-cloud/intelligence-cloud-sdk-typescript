@@ -1907,10 +1907,11 @@ export interface paths {
          *     (their First Alert alerts) and one for `end_of_call_summary` (their After Call summaries).
          *     Each carries the last 4 characters of its current signing secret, never the secret.
          *
-         *     Needs the `calls:read` scope, and `first-alert:read` to see a webhook carrying
-         *     `first_alert_triggered`. The person must be assigned to the location, and the location must be
-         *     within your login's reach; otherwise 404. Frontline logins get 403: they use
-         *     `GET /me/webhooks`.
+         *     Needs the `calls:read` scope, plus `first-alert:read` for a First Alert webhook: the list
+         *     leaves out a webhook whose event your login may not read. The person must be assigned to the
+         *     location, and the location must be within your login's reach; otherwise 404. Frontline logins
+         *     get 403: they use `GET /me/webhooks`. Reseller support logins get 403: they cannot manage
+         *     personal webhooks.
          *
          */
         get: operations["listUserWebhooks"];
@@ -1930,7 +1931,8 @@ export interface paths {
          *
          *     Needs the `calls:write` scope, and `first-alert:write` for `first_alert_triggered`. The person
          *     must be assigned to the location, and the location must be within your login's reach;
-         *     otherwise 404. Frontline logins get 403: they use `POST /me/webhooks`. Audited.
+         *     otherwise 404. Frontline logins get 403: they use `POST /me/webhooks`. Reseller support logins
+         *     get 403: they cannot manage personal webhooks. Audited.
          *
          */
         post: operations["createUserWebhook"];
@@ -3720,13 +3722,16 @@ export interface components {
                 link: string;
                 /** @description The name of the highest-priority rule that fired. Kept so existing parsers find the rule. */
                 rule_name: string;
-                /** @description Every rule that fired, highest priority first. */
+                /** @description Every rule that fired, highest priority first (`critical`, then `high`, `medium`, `low`). */
                 rules: {
                     /** Format: uuid */
                     id?: string;
                     name?: string;
-                    /** @enum {string} */
-                    priority?: "high" | "medium" | "low";
+                    /**
+                     * @description From highest to lowest: `critical`, `high`, `medium`, `low`.
+                     * @enum {string}
+                     */
+                    priority?: "critical" | "high" | "medium" | "low";
                     /** @description The rule's conditions that matched this call, for example `Sentiment < -40`. Left out of a restricted event. */
                     matched?: string[];
                 }[];
@@ -3741,8 +3746,11 @@ export interface components {
                 caller_number?: string;
                 callee_name?: string;
                 callee_number?: string;
-                /** @description For example `inbound` or `outbound`. */
-                direction: string;
+                /**
+                 * @description The call's stored call type: the same values as the After Call event's `call.call_type`.
+                 * @enum {string}
+                 */
+                direction: "inbound" | "outbound" | "internal" | "missed" | "forwarded" | "unknown";
                 duration_seconds: number;
                 /** Format: date-time */
                 started_at: string;

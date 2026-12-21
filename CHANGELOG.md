@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.5.0 (2026-12-21)
+## 0.6.0 (unreleased)
 
 ### What changed for callers
 
@@ -10,8 +10,12 @@ First Alert on the webhook model, and personal webhooks (IDB-3510; platform IDB-
 - **After Call events:** the event type gains the optional `recipient` (`{ user_id }`) and `content` (`"restricted"`), which `parseAfterCallEvent` now keeps. A location webhook's event and its delivery key are unchanged. New `isRestricted(event)` for either event.
 - **Personal webhook methods on `client.webhooks`:** `listUserWebhooks(locationId, userId)` and `createUserWebhook(locationId, userId, body)` (an admin, for a person at their location; an API key may call them), and `listMyWebhooks()` and `createMyWebhook(body)` (`/me/webhooks`: the signed-in person only; with an API key the client throws `ApiKeyNotAllowedError` before sending). They return the same webhook model as `listLocationWebhooks` / `createLocationWebhook`. A person who is not a frontline user is refused with `ValidationError`, code `WEBHOOK_OWNER_NOT_ELIGIBLE` (422), on create and on `updateWebhook(..., { enabled: true })`.
 - **Deprecated:** `getFirstAlertWebhook`, `setFirstAlertWebhook`, `testFirstAlertWebhook` (on the client and `client.intelligence`), `client.firstAlert.testFirstAlertWebhook` and `client.firstAlert.setWebhookUrl` emit a `DeprecationWarning` (`IC_FIRST_ALERT_WEBHOOK`) once per method per process, naming the replacement (a location webhook carrying `first_alert_triggered`, and `testWebhook`); `quietDeprecations` silences them. The `webhook_url` field of the First Alert configuration is deprecated; the configuration methods stay for the monitored numbers. Removed no sooner than 90 days after the notice, in a new major SDK version. `accounts.offboardCustomer` keeps using the old routes without a warning.
-- The bundled spec (docs IDB-3507) adds the four personal webhook operations, the `first_alert_triggered` event schema and the After Call event's `recipient` and `content`, and marks `testFirstAlertWebhook` deprecated.
+- The bundled spec (docs IDB-3507) adds the four personal webhook operations, the `first_alert_triggered` event schema (rule `priority` `critical`, `high`, `medium` or `low`; call `direction` `inbound`, `outbound`, `internal`, `missed`, `forwarded` or `unknown`; the parser passes values through as sent) and the After Call event's `recipient` and `content`, and marks `testFirstAlertWebhook` deprecated.
 - README "Personal webhooks", "Receiving the First Alert webhook" and "Upgrading from 0.5".
+
+## 0.5.0 (2026-12-21)
+
+### What changed for callers
 
 Outbound webhooks (IDB-2901): signed deliveries, signing secrets, a delivery log and resend. Nothing you use today changes; the new routes answer 404 until outbound webhooks are switched on for your platform.
 
