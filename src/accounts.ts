@@ -2469,9 +2469,10 @@ export class Accounts {
       const locs = this.locationsOf(cust);
       run.step = "webhooks";
       for (const t of locs) {
-        const hook: Rec = (await c.intelligence.getAfterCallWebhook(t.locationId)) ?? {};
+        // the route underneath, without the deprecation warning: it is about the caller's own code
+        const hook: Rec = (await c.intelligence.afterCallWebhook(t.locationId)) ?? {};
         if (hook.webhook_url && hook.enabled) {
-          await c.intelligence.setAfterCallWebhook(t.locationId, hook.webhook_url, false);
+          await c.intelligence.saveAfterCallWebhook(t.locationId, hook.webhook_url, false);
           out.webhooksPaused.push(t.locationId);
         }
         if (await c.intelligence.getFirstAlertWebhook(t.locationId)) {

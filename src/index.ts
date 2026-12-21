@@ -1,5 +1,5 @@
 export { Client } from "./client.js";
-export type { IntelligenceClientOptions, ConnectorWaitOptions, ProductKey, Connector } from "./client.js";
+export type { IntelligenceClientOptions, ConnectorWaitOptions, ProductKey, Connector, WebhooksNamespace } from "./client.js";
 export { RUNNING, DEFAULT_APP_URL } from "./client.js";
 export { Intelligence } from "./intelligence.js";
 export type {
@@ -49,9 +49,12 @@ export {
   ExtensionMappingError,
   WebhookPayloadError,
   PayloadTooLargeError,
+  WebhookSignatureError,
   EXTENSION_CONFLICT_MESSAGE,
 } from "./errors.js";
-export type { ApiErrorExtra, AccountResult } from "./errors.js";
+export type { ApiErrorExtra, AccountResult, WebhookSignatureReason } from "./errors.js";
+export { verifyWebhook, WEBHOOK_TOLERANCE_SECONDS } from "./signature.js";
+export type { VerifyWebhookOptions, WebhookHeaders, WebhookBody } from "./signature.js";
 export { MemoryTokenStore, FileTokenStore } from "./tokens.js";
 export type { Tokens, TokenStore } from "./tokens.js";
 export { parseAfterCallEvent, parseFirstAlertEvent, upsertKey, isOlder, FirstAlertEvent, isUnknownEvent, MAX_EVENT_BYTES, Deduplicator, MemoryDedupStore } from "./webhooks.js";

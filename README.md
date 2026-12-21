@@ -17,11 +17,11 @@ npm install @intelligence-cloud/sdk
 
 The package holds only the compiled SDK and pulls in no dependencies.
 
-Alternative, from the source download: it includes a packed build, `intelligence-cloud-sdk-0.4.1.tgz`.
+Alternative, from the source download: it includes a packed build, `intelligence-cloud-sdk-0.5.0.tgz`.
 
 ```bash
 unzip typescript.zip -d vendor-src          # creates vendor-src/typescript
-npm install ./vendor-src/typescript/intelligence-cloud-sdk-0.4.1.tgz    # from your project
+npm install ./vendor-src/typescript/intelligence-cloud-sdk-0.5.0.tgz    # from your project
 ```
 
 ```ts
@@ -50,7 +50,7 @@ const data = new Client({ apiKey: process.env.IC_USER_API_KEY! });   // a frontl
 - Some requests are not available with an API key: sign-in, the MFA settings (`mfa_enforced` on `updateCompany`, and `getCompaniesMfaSummary`), the product list and the connector types. They throw `ApiKeyNotAllowedError`; `operation` names the request (`"PATCH /companies/{companyId}"`). The client throws it before sending for sign-in and the MFA settings, which no key will ever make; the product and connector-type lists are sent, so they work once the platform opens them to keys. `CustomerSpec.mfaOff` throws it before anything is sent. `logout()` throws `InvalidRequestError`.
 - Keep the key in a secrets manager. Never put it in source code, a repository, a ticket, chat or email. The SDK removes keys from every error message it produces. `client.authMethod` says how a client signs in; the key itself is never exposed.
 
-**Email and password sign-in is deprecated** and will be retired on 31 March 2027. It still works, and the client emits one `DeprecationWarning` (`IC_PASSWORD_SIGN_IN`) per process. Conversation reads (`client.conversations`, `client.intelligence`) work with a frontline user's own API key; a frontline user's email and password also still work for them until that date. Use either `apiKey` or `email` and `password`, never both.
+**Email and password sign-in is deprecated** and will be retired on 31 March 2027. It still works in 0.5.0, and the client emits one `DeprecationWarning` (`IC_PASSWORD_SIGN_IN`) per process. Conversation reads (`client.conversations`, `client.intelligence`) work with a frontline user's own API key; a frontline user's email and password also still work for them until that date. Use either `apiKey` or `email` and `password`, never both.
 
 Use one client per credential:
 
@@ -216,18 +216,95 @@ Use these for look-ups. Alerts as they fire arrive on the [First Alert webhook](
 
 | Method | Credential | Does |
 |---|---|---|
-| `getAfterCallWebhook(locationId)` | any | The location's After Call webhook, or `null` |
-| `setAfterCallWebhook(locationId, url, enabled = true)` | admin | One HTTPS URL per location. `enabled: false` pauses it (there is no delete) |
-| `testAfterCallWebhook(locationId)` | admin | Sends the test event to the saved URL. Returns `{ success, http_status }` |
+| `getAfterCallWebhook(locationId)` | any | **Deprecated** (use `webhooks.listLocationWebhooks`). The location's After Call webhook, or `null` |
+| `setAfterCallWebhook(locationId, url, enabled = true)` | admin | **Deprecated** (use `webhooks.createLocationWebhook` / `updateWebhook`). One HTTPS URL per location. `enabled: false` pauses it (there is no delete) |
+| `testAfterCallWebhook(locationId)` | admin | **Deprecated** (use `webhooks.testWebhook`). Sends the test event to the saved URL. Returns `{ success, http_status }` |
 | `getFirstAlertWebhook(locationId)` | admin | The location alert webhook URL, or `null` |
 | `setFirstAlertWebhook(locationId, url \| null)` | admin | Read → merge → write, so monitored numbers are kept |
 | `testFirstAlertWebhook(locationId, url?)` | admin | Returns `{ success, http_status }` |
+
+The three After Call methods use the routes `/locations/{id}/after-call/automation`, which are deprecated: they keep working until at least 5 April 2027 (the `Sunset` date their replies carry once outbound webhooks are on). Each one emits a `DeprecationWarning` (`IC_AFTER_CALL_WEBHOOK`) the first time it is called in a process, naming its replacement; `accounts.offboardCustomer` uses the route without warning. Move to [Outbound webhooks](#outbound-webhooks-signing-secrets-and-the-delivery-log), which add signing secrets, a delivery log and resend. The First Alert methods are unchanged.
+
+## Outbound webhooks: signing secrets and the delivery log
+
+One webhook model for every event Intelligence Cloud sends to your systems. A location's After Call webhook is the first kind. These methods are on `client.webhooks` and need the `calls:write` scope: an API key with it, or a reseller admin, customer admin, or location admin login (location admins for their own locations). Frontline and reseller support logins get 403. **The routes answer 404 until outbound webhooks are switched on for your platform**; until then use the After Call methods above.
+
+| Method | Route | Does |
+|---|---|---|
+| `listLocationWebhooks(locationId)` | `GET /locations/{id}/webhooks` | The location's webhooks (`{ data: [...] }`); never a secret's value |
+| `createLocationWebhook(locationId, { url, events, enabled?, receiver_drops_duplicates? })` | `POST /locations/{id}/webhooks` | Creates one. HTTPS only. The reply's `data.signing_secret` (`whsec_…`) is the only time the first secret comes back without a view |
+| `getWebhook(webhookId)` | `GET /webhooks/{id}` | One webhook |
+| `updateWebhook(webhookId, { url?, events?, enabled?, receiver_drops_duplicates? })` | `PATCH /webhooks/{id}` | Changes only the fields given; `enabled: false` pauses it |
+| `deleteWebhook(webhookId)` | `DELETE /webhooks/{id}` | Deletes it; its secrets stop signing at once. Resolves to `undefined` |
+| `listWebhookSigningSecrets(webhookId)` | `GET …/signing-secrets` | The secrets, last 4 characters only (`last4`, `created_via`, `expires_at`) |
+| `createWebhookSigningSecret(webhookId, { idempotencyKey? })` | `POST …/signing-secrets` | A new secret (`signing_secret`); the one it replaces is in `previous` and keeps signing until its `expires_at` (24 hours). Sends an `Idempotency-Key` and is retried (see below). At most 5 an hour |
+| `getWebhookSigningSecret(webhookId, secretId)` | `GET …/signing-secrets/{secretId}` | One secret with its value. Audited; at most 20 views an hour |
+| `testWebhook(webhookId)` | `POST …/test-deliveries` | Sends a signed test event (`is_test: true`). Returns `{ status: "delivered" \| "failed", http_status, duration_ms, error_class }`. One every 10 seconds |
+| `listWebhookDeliveries(webhookId, { status?, cursor?, limit? })` / `iterWebhookDeliveries` | `GET …/deliveries` | The delivery log, newest first, as a `Page`. `status`: `waiting`, `sending`, `delivered`, `failed`, `cancelled`; `limit` 1 to 100 (default 20) |
+| `getWebhookDelivery(webhookId, deliveryId)` | `GET …/deliveries/{id}` | One delivery with its `attempts`, oldest first |
+| `resendWebhookDelivery(webhookId, deliveryId)` | `POST …/deliveries/{id}/attempts` | Sends it again (202): same `webhook-id`, same body, signed with the current secret. 409 while it is still `waiting` or `sending`, once its body was cleared after 30 days, or when the webhook is off. At most 30 an hour |
+
+- `events` is `["end_of_call_summary"]` today. `first_alert_triggered` is refused with 422 `EVENT_NOT_SUPPORTED` until First Alert moves onto this model. A location has one webhook per event: a second gets 409 (`ConflictError`).
+- **Treat a signing secret like a password.** Put it straight into your secret store; never log it or print the reply that carries it. Create and view replies are sent with `Cache-Control: no-store`.
+- **Replacing a secret:** call `createWebhookSigningSecret`, deploy the new secret to your receiver, and you are done. For 24 hours every delivery carries two signatures, one per secret, so a receiver holding either one verifies.
+- `createLocationWebhook`, `testWebhook` and `resendWebhookDelivery` are never repeated after a 5xx or a lost answer (reads, updates and deletes are, as described under "Retries"); read the webhook or the delivery log before you try again.
+- `createWebhookSigningSecret` sends an `Idempotency-Key` (pass `{ idempotencyKey }` to choose it: non-blank, no control characters, or `InvalidRequestError` before anything is sent) and is retried like user create. If an earlier try already made the secret and only its answer was lost, the API answers `409 SECRET_ALREADY_CREATED` with the secret's address; the SDK then reads that secret (an audited view) and returns it, without `previous`. Any other 409 is thrown as `ConflictError`, whose `.location` holds the `Location` header when there is one (null otherwise).
+- A delivery's `id` is the `webhook-id` header your receiver saw. `subject_id` is the call id. `last_error_class` is one of `timeout`, `connect`, `tls`, `blocked_address`, `redirect`, `unknown_outcome`, `http_4xx`, `http_5xx`. The body sent is never returned.
+- `receiver_drops_duplicates: true` tells the platform your receiver drops repeats by `webhook-id`, so a request that was sent but got no answer may be sent again.
+- Errors: 404 `NotFoundError` (unknown, another tenant's, or the routes are off), 409 `ConflictError`, 422 `ValidationError` (a URL that is not HTTPS or points at a private address), 429 `RateLimitError`, 503 `ApiError` with code `SIGNING_UNAVAILABLE` (nothing was sent).
+
+```ts
+const { data: hook } = await admin.webhooks.createLocationWebhook(locationId, {
+  url: "https://hooks.example.com/ic/calls",
+  events: ["end_of_call_summary"],
+});
+await secretStore.put("ic-webhook-secret", hook!.signing_secret!); // your secret store; never log it
+
+for await (const d of admin.webhooks.iterWebhookDeliveries(hook!.id, { status: "failed", maxItems: 20 })) {
+  if (!d.body_cleared) await admin.webhooks.resendWebhookDelivery(hook!.id, d.id);
+}
+```
+
+### Verifying a signed delivery
+
+Signed deliveries follow [Standard Webhooks](https://www.standardwebhooks.com/). Each request carries `webhook-id` (the same on every retry and resend of one event), `webhook-timestamp` (Unix seconds, when this attempt was signed) and `webhook-signature` (`v1,<base64>`, space-separated, one per active secret). The body, `Content-Type` and `User-Agent` are what they are today.
+
+`verifyWebhook(body, headers, secret, { toleranceSeconds, now })` checks a request with no network call:
+
+- `body` is the **raw** body, exactly as received: a string, a `Uint8Array` or Node `Buffer`, or an `ArrayBuffer`. Read it before any JSON parsing; a body parsed and serialised again does not verify. A parsed object is refused (`InvalidRequestError`).
+- `headers` is a `Headers` object (fetch, Next.js, edge runtimes) or a plain object such as Node's `req.headers`. Names are matched in any case.
+- `secret` is the `whsec_…` value, or a list of them (the current and the previous one while you switch).
+- The timestamp must be within `toleranceSeconds` (default 300, `WEBHOOK_TOLERANCE_SECONDS`; below 1 is refused with `InvalidRequestError`) of your clock, either way. Signatures are compared in constant time. It uses Web Crypto, so it runs in Node 20+, edge runtimes and workers.
+- It resolves to the `webhook-id`. It throws `WebhookSignatureError` when the request does not verify: answer 401 and do nothing with the body. `reason` is `missing_headers`, `invalid_timestamp`, `timestamp_too_old`, `timestamp_too_new` or `no_matching_signature`. A secret that is not `whsec_` + base64 throws `InvalidRequestError`. No message contains the secret or a signature.
+- **De-duplicate on `webhook-id`:** a retry or a resend of one event has the same id. Store the event, then remember the id; answer 2xx to an id you have already stored.
+
+```ts
+import { verifyWebhook, WebhookSignatureError, parseAfterCallEvent, isUnknownEvent } from "@intelligence-cloud/sdk";
+
+export async function POST(request: Request) {
+  const body = new Uint8Array(await request.arrayBuffer());      // raw bytes, before any parsing
+  let webhookId: string;
+  try {
+    webhookId = await verifyWebhook(body, request.headers, process.env.IC_WEBHOOK_SECRET!);
+  } catch (err) {
+    if (err instanceof WebhookSignatureError) return new Response(null, { status: 401 });
+    throw err;
+  }
+  if (await alreadyStored(webhookId)) return new Response(null, { status: 204 }); // a retry or resend
+  const event = parseAfterCallEvent(body);
+  if (!isUnknownEvent(event) && !event.is_test) await store(event);                 // keyed on event.call.id
+  await rememberStored(webhookId);
+  return new Response(null, { status: 204 });
+}
+```
+
+`examples/node/webhook-receiver.mjs` is the whole receiver on plain Node (`node:http`), and `examples/node/manage-webhooks.mjs` creates a webhook, replaces its secret, sends a test and resends failed deliveries.
 
 ## Receiving the After Call webhook
 
 Each processed call at the location is POSTed to the URL (`type: "end_of_call_summary"`). The webhook covers **every call at the location**, whatever users' number mappings say.
 
-- Use HTTPS and a token of at least 32 random characters in the URL **path** (never a query string), one per location. Compare it in constant time (`crypto.timingSafeEqual`). Deliveries are not signed: the URL is the secret. Keep the path out of your proxy, CDN and APM logs.
+- Use HTTPS and a token of at least 32 random characters in the URL **path** (never a query string), one per location. Compare it in constant time (`crypto.timingSafeEqual`). Until signing is on for your platform, deliveries are not signed and the URL is the secret. Once your webhook has a signing secret, check every delivery with `verifyWebhook` ([Verifying a signed delivery](#verifying-a-signed-delivery)). Keep the path out of your proxy, CDN and APM logs.
 - Answer 2xx within 2 seconds and do the work after responding. Redirects count as failures.
 - Answer 2xx to event types you don't handle (`isUnknownEvent`) and ignore them. Answer 400 only for a body that isn't JSON, 413 for a body over 256 KB, 404 for a wrong token.
 - Treat the event as a notification: read the call with `getCall(event.call.id)` before you write anything from it into another system. A 404 means drop it.
@@ -443,7 +520,7 @@ await admin.firstAlert.updateAlertRule(locationId, ruleId, { enabled: true });
 | `alerts` | `listAlerts` `iterAlerts` `getAlertsDashboard` |
 | `tasks` | `listTasks` `iterTasks` |
 | `insights` | `getInsightsDashboard` `listTopicCalls` `iterTopicCalls` |
-| `webhooks` | `getAfterCallWebhook` `saveAfterCallWebhook` `testAfterCallWebhook` |
+| `webhooks` | `listLocationWebhooks` `createLocationWebhook` `getWebhook` `updateWebhook` `deleteWebhook` `listWebhookSigningSecrets` `createWebhookSigningSecret` `getWebhookSigningSecret` `testWebhook` `listWebhookDeliveries` `iterWebhookDeliveries` `getWebhookDelivery` `resendWebhookDelivery` · deprecated `getAfterCallWebhook` `saveAfterCallWebhook` `testAfterCallWebhook` |
 
 What the SDK does for you on these:
 
@@ -460,7 +537,7 @@ One policy, the same in every SDK:
 
 | Situation | What the client does |
 |---|---|
-| Network failure (no connection, timeout) or 5xx on a read, update, delete, or user create (which carries an idempotency key, reused on every try) | Retries up to `maxRetries` (3) times with exponential backoff and jitter: about 0.5, 1 and 2 seconds plus up to half again |
+| Network failure (no connection, timeout) or 5xx on a read, update, delete, user create or signing-secret create (each carries an idempotency key, reused on every try) | Retries up to `maxRetries` (3) times with exponential backoff and jitter: about 0.5, 1 and 2 seconds plus up to half again |
 | Sign-in | Retried after a failure that provably never left, after a 5xx, and after a 429 whose `Retry-After` is within the wait limit (it waits once). A timeout, a reset or any failure **after** the request was sent is **not** retried: the error is thrown |
 | Token renewal | The refresh token is sent again **only** after a 429 (the server did not use it) or after a failure where the request provably never left this machine (see below). Any other outcome (a 5xx, a failure after the request left, an unreadable answer) may have used it: it is never resent, and the client signs in instead |
 | Network failure or 5xx on any other create | Not retried: the error is thrown, so nothing is created twice |
@@ -497,7 +574,7 @@ IntelligenceCloudError
 │   │   └─ PasswordExpiredError
 │   ├─ ApiKeyNotAllowedError (403 API_KEY_NOT_ALLOWED: not available with an API key; operation)
 │   ├─ NotFoundError (404: not found, or outside what this login can see)
-│   ├─ ConflictError (409: duplicate, already active or inactive, extension held elsewhere; .extensions)
+│   ├─ ConflictError (409: duplicate, already active or inactive, extension held elsewhere; .extensions, .location)
 │   ├─ ValidationError (400, 422)
 │   ├─ RateLimitError (429; .retryAfter)
 │   └─ NetworkError (status 0; .kind transport | timeout | decoding; .requestSent; the underlying error is not attached)
@@ -508,8 +585,9 @@ IntelligenceCloudError
 │   └─ ConnectorTimeoutError (a new connector did not settle in time)
 ├─ ExtensionMappingError (numbers not mapped; .userId, .cause)
 ├─ AccountError (an account helper stopped part-way; .step, .result, .cause, .find(ErrorClass))
-└─ WebhookPayloadError (a webhook body is not JSON or is malformed: answer 400)
-    └─ PayloadTooLargeError (over 256 KB: answer 413)
+├─ WebhookPayloadError (a webhook body is not JSON or is malformed: answer 400)
+│   └─ PayloadTooLargeError (over 256 KB: answer 413)
+└─ WebhookSignatureError (a webhook request's signature did not verify: answer 401; .reason)
 ```
 
 - The API's different error shapes are normalised into `status`, `code` and `requestId`. The exception text (`message`) never carries the server's error text, which can echo phone numbers or names: it reads e.g. `HTTP 422 VALIDATION_ERROR (request_id …)`. The server's text is on `serverMessage`; keep it out of logs.
@@ -594,6 +672,12 @@ export async function testResumesAfterAStop() {
 That table is the whole supported surface; anything else on `FakeAPI` starts with an underscore (or is the client's wiring) and may change.
 
 **Strict mode** (`strict: true`) answers with the API's error shape when a request is not what the published spec defines: an unknown path or method (404); an unknown query parameter, or a query value of the wrong type (whole number, true/false), outside its enum or range, or not in its format (uuid, date-time) (400); a body missing a required top-level field, carrying a top-level field the spec does not define, or with a top-level value of the wrong JSON type, outside its enum or not in its format, including each item of a top-level list (422). Formats are the ones the spec names: a whole number is `-?(0|[1-9][0-9]*)`, a date is `YYYY-MM-DD` and a real calendar day, a date-time has seconds, a `T` and `Z` or `±HH:MM` and a real calendar time, a uuid is all lower case or all upper case with hyphens. The spec lists only `netsapiens` as a connector type, so strict mode refuses any other (`strict: false` lets one through). It does **not** check nested objects, rules that join several fields, or how the platform searches and sorts, and it can only refuse what the spec states. Code that passes against it still needs one run against a test company before release.
+
+## Upgrading from 0.4
+
+- Nothing you use today changes. `getAfterCallWebhook`, `setAfterCallWebhook` and `testAfterCallWebhook` (and `webhooks.getAfterCallWebhook`, `saveAfterCallWebhook`, `testAfterCallWebhook`) are deprecated: they keep working until at least 5 April 2027, and each emits a `DeprecationWarning` (`IC_AFTER_CALL_WEBHOOK`) once per process. Once outbound webhooks are on for your platform, move to `client.webhooks.listLocationWebhooks` / `createLocationWebhook` / `updateWebhook` / `testWebhook`; your existing After Call webhook is already listed there, with its signing secret.
+- When signing is on, verify each delivery with `verifyWebhook` and de-duplicate on `webhook-id`.
+- New error: `WebhookSignatureError` (`reason`).
 
 ## Upgrading from 0.3
 
@@ -698,6 +782,8 @@ The examples are in the source download and the source repository, not in the np
 |---|---|---|
 | `examples/node/basic.mjs` | Sign in, count calls, read one | user (a frontline user's own key) |
 | `examples/node/create-customer.mjs` | Create a customer, add a Base User and a Base Manager, switch the alerts on (dry run unless `--apply`; phrase lists from the files in `IC_THREAT_PHRASES_FILE` and `IC_UPSET_PHRASES_FILE`, optional) | administrator |
+| `examples/node/webhook-receiver.mjs` | A signed After Call receiver on `node:http`: raw body, `verifyWebhook`, de-duplicate on `webhook-id`, parse, store | none (the webhook's signing secret) |
+| `examples/node/manage-webhooks.mjs` | List and create a location's webhooks, replace the signing secret (written to a file, never printed), test, list failed deliveries, resend | administrator |
 | `examples/node/my-day.mjs` | A person's day: today's call briefs, open tasks and alerts, with masked numbers and no content in logs | user (the person's own key) |
 | `examples/nextjs` | An After Call and a First Alert receiver (parse, check, upsert, remember, respond) and a calls page | user (worker) |
 | `examples/after-call-sample.json` | A sample After Call event for local tests | none |
@@ -706,7 +792,7 @@ Administrator examples read `IC_API_KEY`. The others read `IC_USER_API_KEY`, a f
 
 ## Secrets
 
-Never log API keys, access or refresh tokens, passwords, phone-system keys, webhook URLs or recording links. The SDK removes Intelligence Cloud API keys (`icl_…`) from every error message it produces, and the key is not printed with the client. The SDK logs nothing and never returns the one-time sign-in link the API can include when a user is created. A connector's key is sent once and never kept: it is hidden from `JSON.stringify`, `console.log` and `String()` on `ConnectorSpec`, and it is not in any error message. A `RecordingLink` hides its URL the same way.
+Never log API keys, access or refresh tokens, passwords, phone-system keys, webhook signing secrets (`whsec_…`), webhook URLs or recording links. The SDK removes Intelligence Cloud API keys (`icl_…`) from every error message it produces, and the key is not printed with the client. The SDK logs nothing and never returns the one-time sign-in link the API can include when a user is created. A connector's key is sent once and never kept: it is hidden from `JSON.stringify`, `console.log` and `String()` on `ConnectorSpec`, and it is not in any error message. A `RecordingLink` hides its URL the same way.
 
 ## Build from source
 

@@ -1,5 +1,5 @@
-import { Core, type AuthMethod, type BodyOf, type ClientOptions, type ItemOf, type ResponseOf } from "./core.js";
-import { ConnectorError, ConnectorTimeoutError, InvalidRequestError, ValidationError } from "./errors.js";
+import { Core, warnAfterCallDeprecated, type AuthMethod, type BodyOf, type ClientOptions, type ItemOf, type ResponseOf } from "./core.js";
+import { ConflictError, ConnectorError, ConnectorTimeoutError, InvalidRequestError, ValidationError } from "./errors.js";
 import type { components } from "./generated/openapi.js";
 import {
   makeAccount,
@@ -27,7 +27,7 @@ import {
   type TaskSearch,
   type TopicCallSearch,
 } from "./intelligence.js";
-import { mergeMappings, numbersFor, uuid4 } from "./util.js";
+import { isUuid, mergeMappings, numbersFor, uuid4 } from "./util.js";
 import { Accounts } from "./accounts.js";
 import { Conversations } from "./conversations.js";
 
@@ -83,6 +83,64 @@ function uniq<T>(xs: Iterable<T>): T[] {
   return [...new Set(xs)];
 }
 
+type GeneratedWebhooks = ReturnType<typeof makeWebhooks>;
+type DeprecatedWebhookOps = "getAfterCallWebhook" | "saveAfterCallWebhook" | "testAfterCallWebhook";
+type WrappedWebhookOps = DeprecatedWebhookOps | "createWebhookSigningSecret";
+
+// C0 controls and DEL: never valid in an Idempotency-Key header
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
+
+/**
+ * The secret id of `…/webhooks/{webhookId}/signing-secrets/{secretId}` (query and fragment ignored, with or
+ * without the /api/v1 prefix), or null for anything else: no Location, another webhook (ids compared in any
+ * case), or a secret id that is not a hyphenated UUID. The same rule as the Python SDK.
+ */
+function secretIdFromLocation(location: string | null | undefined, webhookId: string): string | null {
+  if (!location) return null;
+  const parts = location.split("?", 1)[0]!.split("#", 1)[0]!.replace(/\/+$/, "").split("/");
+  const n = parts.length;
+  if (n < 4 || parts[n - 2] !== "signing-secrets" || parts[n - 4] !== "webhooks") return null;
+  if (parts[n - 3]!.toLowerCase() !== webhookId.toLowerCase()) return null;
+  const id = parts[n - 1]!;
+  return id.length === 36 && isUuid(id) ? id : null;
+}
+/**
+ * `client.webhooks`. Spelled out so the published types carry the deprecations (inferred types drop TSDoc).
+ */
+export type WebhooksNamespace = Omit<GeneratedWebhooks, WrappedWebhookOps> & {
+  /**
+   * Create a new signing secret. `POST /webhooks/{webhookId}/signing-secrets`
+   *
+   * Sends an `Idempotency-Key` (a new UUID unless you pass `{ idempotencyKey }`), reused on retries,
+   * so a network failure or 5xx is retried without making a second secret. A key you pass must be
+   * non-blank text without control characters: otherwise `InvalidRequestError`, and nothing is sent. If the API answers that
+   * this key already made a secret (409 `SECRET_ALREADY_CREATED`: the first try's reply was lost),
+   * the SDK reads that secret at the address the API names, when it is a secret of this webhook (`getWebhookSigningSecret`, an audited,
+   * rate-limited view) and returns it; that reply has no `previous`. Any other 409 is thrown as
+   * `ConflictError`, whose `location` holds the reply's `Location` header when there is one.
+   */
+  createWebhookSigningSecret: (
+    webhookId: string,
+    options?: { idempotencyKey?: string },
+  ) => Promise<ResponseOf<"createWebhookSigningSecret"> | ResponseOf<"getWebhookSigningSecret">>;
+  /**
+   * Read the After Call webhook. `GET /locations/{locationId}/after-call/automation`
+   * @deprecated Use `listLocationWebhooks` or `getWebhook`. The route answers until at least 5 April 2027.
+   */
+  getAfterCallWebhook: GeneratedWebhooks["getAfterCallWebhook"];
+  /**
+   * Set the After Call webhook. `PUT /locations/{locationId}/after-call/automation`
+   * @deprecated Use `createLocationWebhook` or `updateWebhook`. The route answers until at least 5 April 2027.
+   */
+  saveAfterCallWebhook: GeneratedWebhooks["saveAfterCallWebhook"];
+  /**
+   * Send a test After Call event. `POST /locations/{locationId}/after-call/automation/test`
+   * @deprecated Use `testWebhook`. The route answers until at least 5 April 2027.
+   */
+  testAfterCallWebhook: GeneratedWebhooks["testAfterCallWebhook"];
+};
+
 /**
  * Intelligence Cloud partner API client. One client per credential.
  *
@@ -116,7 +174,8 @@ export class Client {
   readonly alerts;
   readonly tasks;
   readonly insights;
-  readonly webhooks;
+  /** Outbound webhooks: location webhooks, signing secrets, test sends, the delivery log and resend. */
+  readonly webhooks: WebhooksNamespace;
   /** Conversation intelligence helpers (frontline credentials: a frontline user's own API key, or their email and password, deprecated). */
   readonly intelligence: Intelligence;
   /** Create and maintain customers: teams, people, lines, alerts (administrator login). */
@@ -141,7 +200,45 @@ export class Client {
     this.alerts = makeAlerts(c);
     this.tasks = makeTasks(c);
     this.insights = makeInsights(c);
-    this.webhooks = makeWebhooks(c);
+    const webhooks = makeWebhooks(c);
+    const quiet = c.quietDeprecations;
+    this.webhooks = {
+      ...webhooks,
+      getAfterCallWebhook: (locationId: string) => {
+        warnAfterCallDeprecated("client.webhooks.getAfterCallWebhook", "client.webhooks.listLocationWebhooks(locationId)", quiet);
+        return webhooks.getAfterCallWebhook(locationId);
+      },
+      saveAfterCallWebhook: (locationId: string, body: BodyOf<"saveAfterCallWebhook">) => {
+        warnAfterCallDeprecated(
+          "client.webhooks.saveAfterCallWebhook",
+          "client.webhooks.createLocationWebhook(locationId, body) or client.webhooks.updateWebhook(webhookId, body)",
+          quiet,
+        );
+        return webhooks.saveAfterCallWebhook(locationId, body);
+      },
+      testAfterCallWebhook: (locationId: string) => {
+        warnAfterCallDeprecated("client.webhooks.testAfterCallWebhook", "client.webhooks.testWebhook(webhookId)", quiet);
+        return webhooks.testAfterCallWebhook(locationId);
+      },
+      createWebhookSigningSecret: async (webhookId: string, o: { idempotencyKey?: string } = {}) => {
+        const given = o.idempotencyKey;
+        // a blank header is no key to the API, so a retry after a 5xx could make a second secret; a control
+        // character cannot go in a header at all. Both are refused before anything is sent.
+        if (given !== undefined && (typeof given !== "string" || given.trim() === "" || CONTROL_CHARS.test(given))) {
+          throw new InvalidRequestError(
+            "createWebhookSigningSecret: idempotencyKey must be non-blank text without control characters (a UUID is best), or left out for a new one.",
+          );
+        }
+        const key = given ?? (await uuid4());
+        try {
+          return (await c.call("createWebhookSigningSecret", [webhookId], { idempotencyKey: key })) as ResponseOf<"createWebhookSigningSecret">;
+        } catch (err) {
+          const secretId = err instanceof ConflictError && err.code === "SECRET_ALREADY_CREATED" ? secretIdFromLocation(err.location, webhookId) : null;
+          if (secretId === null) throw err;
+          return webhooks.getWebhookSigningSecret(webhookId, secretId);
+        }
+      },
+    };
     this.afterCallSettings = makeAfterCallSettings(c);
 
     // ---------------------------------------------------------------- companies
@@ -522,9 +619,25 @@ export class Client {
   getInsightsDashboard(filters: Parameters<Intelligence["getInsightsDashboard"]>[0]) { return this.intelligence.getInsightsDashboard(filters); }
   listTopicCalls(slug: string, filters?: TopicCallSearch) { return this.intelligence.listTopicCalls(slug, filters); }
   iterTopicCalls(slug: string, filters?: Omit<TopicCallSearch, "cursor"> & { maxItems?: number }) { return this.intelligence.iterTopicCalls(slug, filters); }
-  getAfterCallWebhook(locationId: string) { return this.intelligence.getAfterCallWebhook(locationId); }
-  setAfterCallWebhook(locationId: string, url: string, enabled = true) { return this.intelligence.setAfterCallWebhook(locationId, url, enabled); }
-  testAfterCallWebhook(locationId: string) { return this.intelligence.testAfterCallWebhook(locationId); }
+  /** @deprecated Use `client.webhooks.listLocationWebhooks` or `getWebhook`. See `Intelligence.getAfterCallWebhook`. */
+  getAfterCallWebhook(locationId: string) {
+    warnAfterCallDeprecated("client.getAfterCallWebhook", "client.webhooks.listLocationWebhooks(locationId)", this.core.quietDeprecations);
+    return this.intelligence.afterCallWebhook(locationId);
+  }
+  /** @deprecated Use `client.webhooks.createLocationWebhook` or `updateWebhook`. See `Intelligence.setAfterCallWebhook`. */
+  setAfterCallWebhook(locationId: string, url: string, enabled = true) {
+    warnAfterCallDeprecated(
+      "client.setAfterCallWebhook",
+      "client.webhooks.createLocationWebhook(locationId, body) or client.webhooks.updateWebhook(webhookId, body)",
+      this.core.quietDeprecations,
+    );
+    return this.intelligence.saveAfterCallWebhook(locationId, url, enabled);
+  }
+  /** @deprecated Use `client.webhooks.testWebhook`. See `Intelligence.testAfterCallWebhook`. */
+  testAfterCallWebhook(locationId: string) {
+    warnAfterCallDeprecated("client.testAfterCallWebhook", "client.webhooks.testWebhook(webhookId)", this.core.quietDeprecations);
+    return this.intelligence.sendAfterCallTest(locationId);
+  }
   getFirstAlertWebhook(locationId: string) { return this.intelligence.getFirstAlertWebhook(locationId); }
   setFirstAlertWebhook(locationId: string, url: string | null) { return this.intelligence.setFirstAlertWebhook(locationId, url); }
   testFirstAlertWebhook(locationId: string, url?: string) { return this.intelligence.testFirstAlertWebhook(locationId, url); }

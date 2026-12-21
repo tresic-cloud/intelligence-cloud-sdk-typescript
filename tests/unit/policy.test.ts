@@ -48,6 +48,7 @@ const ERROR_TREE: [string, string][] = [
   ["AccountError", "IntelligenceCloudError"],
   ["WebhookPayloadError", "IntelligenceCloudError"],
   ["PayloadTooLargeError", "WebhookPayloadError"],
+  ["WebhookSignatureError", "IntelligenceCloudError"],
 ];
 
 describe("the error tree", () => {
@@ -74,6 +75,7 @@ describe("the error tree", () => {
     AccountError: () => new sdk.AccountError("s", [] as string[], new Error("x")),
     WebhookPayloadError: () => new sdk.WebhookPayloadError("x"),
     PayloadTooLargeError: () => new sdk.PayloadTooLargeError("x"),
+    WebhookSignatureError: () => new sdk.WebhookSignatureError("no_matching_signature"),
   };
 
   it.each(ERROR_TREE)("%s is a %s", (name, parent) => {

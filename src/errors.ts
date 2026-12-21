@@ -145,9 +145,15 @@ export class NotFoundError extends ApiError {}
 export class ConflictError extends ApiError {
   /** On an extension conflict: the requested extensions the API refused. Empty otherwise. */
   readonly extensions: string[];
-  constructor(status: number, code: string | null, message: string, extra: ApiErrorExtra & { extensions?: string[] } = {}) {
+  /**
+   * The reply's `Location` header, or null when it has none. A repeated signing-secret create
+   * (`SECRET_ALREADY_CREATED`) names there the secret the first request made.
+   */
+  readonly location: string | null;
+  constructor(status: number, code: string | null, message: string, extra: ApiErrorExtra & { extensions?: string[]; location?: string | null } = {}) {
     super(status, code, message, extra);
     this.extensions = extra.extensions ?? [];
+    this.location = extra.location ?? null;
   }
 }
 
@@ -303,13 +309,42 @@ export class WebhookPayloadError extends IntelligenceCloudError {}
 /** The webhook body is larger than the limit (`MAX_EVENT_BYTES`, 256 KB by default). Answer 413. */
 export class PayloadTooLargeError extends WebhookPayloadError {}
 
+/** Why a webhook request did not verify (`WebhookSignatureError.reason`). */
+export type WebhookSignatureReason =
+  | "missing_headers"
+  | "invalid_timestamp"
+  | "timestamp_too_old"
+  | "timestamp_too_new"
+  | "no_matching_signature";
+
+const VERIFICATION_TEXT: Record<WebhookSignatureReason, string> = {
+  missing_headers: "The request has no webhook-id, webhook-timestamp or webhook-signature header.",
+  invalid_timestamp: "webhook-timestamp is not a Unix time in seconds.",
+  timestamp_too_old: "webhook-timestamp is older than the tolerance.",
+  timestamp_too_new: "webhook-timestamp is further ahead than the tolerance.",
+  no_matching_signature: "No signature matches the signing secret.",
+};
+
+/**
+ * The webhook request did not verify (`verifyWebhook`): headers missing, a timestamp outside the tolerance,
+ * or no signature made with your secret. Answer 401 and do nothing with the body. `reason` says why; the
+ * message never contains the secret or a signature.
+ */
+export class WebhookSignatureError extends IntelligenceCloudError {
+  readonly reason: WebhookSignatureReason;
+  constructor(reason: WebhookSignatureReason) {
+    super(VERIFICATION_TEXT[reason]);
+    this.reason = reason;
+  }
+}
+
 export const EXTENSION_CONFLICT_MESSAGE = "Extension is already monitored at another location.";
 
 // brand every error class (the prototype chain carries the parents' brands)
 for (const cls of [
   IntelligenceCloudError, ApiError, AuthError, ApiKeyNotAllowedError, MfaRequiredError, PasswordExpiredError, NotFoundError, ConflictError,
   ValidationError, RateLimitError, NetworkError, InvalidRequestError, ConnectorError, ConnectorTimeoutError,
-  AccountError, WrongLoginError, FrontlineRequiredError, ExtensionMappingError, WebhookPayloadError, PayloadTooLargeError,
+  AccountError, WrongLoginError, FrontlineRequiredError, ExtensionMappingError, WebhookPayloadError, PayloadTooLargeError, WebhookSignatureError,
 ]) {
   Object.defineProperty(cls.prototype, brandOf(cls.name), { value: true, enumerable: false });
 }

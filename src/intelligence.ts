@@ -1,5 +1,5 @@
 import type { Client } from "./client.js";
-import type { Page } from "./core.js";
+import { warnAfterCallDeprecated, type BodyOf, type Page, type ResponseOf } from "./core.js";
 import { InvalidRequestError, FrontlineRequiredError } from "./errors.js";
 import type { components } from "./generated/openapi.js";
 import { OPERATIONS, type OperationId } from "./generated/spec.js";
@@ -391,27 +391,65 @@ export class Intelligence {
   }
 
   // ------------------------------------------------------------------ webhook configuration
-  /** The location's After Call webhook, or null when none is set. */
+  private get quiet(): boolean {
+    return this.c.core.quietDeprecations;
+  }
+
+  /**
+   * The location's After Call webhook, or null when none is set.
+   * @deprecated Use `client.webhooks.listLocationWebhooks(locationId)` (or `getWebhook(webhookId)`): the outbound
+   * webhook routes, with signing secrets and a delivery log. The route answers until at least 5 April 2027 (its `Sunset` date).
+   */
   async getAfterCallWebhook(locationId: string): Promise<AfterCallWebhook | null> {
-    return ((await this.c.webhooks.getAfterCallWebhook(locationId)).data ?? null) as AfterCallWebhook | null;
+    warnAfterCallDeprecated("client.intelligence.getAfterCallWebhook", "client.webhooks.listLocationWebhooks(locationId)", this.quiet);
+    return this.afterCallWebhook(locationId);
+  }
+
+  /** `getAfterCallWebhook` without the deprecation warning, for the SDK's own helpers. @internal */
+  async afterCallWebhook(locationId: string): Promise<AfterCallWebhook | null> {
+    const r = (await this.c.core.call("getAfterCallWebhook", [locationId], {})) as ResponseOf<"getAfterCallWebhook">;
+    return (r.data ?? null) as AfterCallWebhook | null;
   }
 
   /**
    * Set the location's After Call webhook (HTTPS). It receives every call at the location,
    * whatever users' number mappings say. `enabled: false` pauses it (there is no delete).
+   * @deprecated Use `client.webhooks.createLocationWebhook(locationId, { url, events: ["end_of_call_summary"] })`, and
+   * `updateWebhook(webhookId, ...)` to change or pause it. The route answers until at least 5 April 2027 (its `Sunset` date).
    */
   async setAfterCallWebhook(locationId: string, url: string, enabled = true): Promise<AfterCallWebhook> {
+    warnAfterCallDeprecated(
+      "client.intelligence.setAfterCallWebhook",
+      "client.webhooks.createLocationWebhook(locationId, body) or client.webhooks.updateWebhook(webhookId, body)",
+      this.quiet,
+    );
+    return this.saveAfterCallWebhook(locationId, url, enabled);
+  }
+
+  /** `setAfterCallWebhook` without the deprecation warning, for the SDK's own helpers. @internal */
+  async saveAfterCallWebhook(locationId: string, url: string, enabled = true): Promise<AfterCallWebhook> {
     pathArg(locationId, "locationId");
     if (typeof url !== "string" || !/^https:\/\//i.test(url)) throw new InvalidRequestError("The webhook URL must use HTTPS.");
-    const r = await this.c.webhooks.saveAfterCallWebhook(locationId, { webhook_url: url, enabled });
+    const body: BodyOf<"saveAfterCallWebhook"> = { webhook_url: url, enabled };
+    const r = (await this.c.core.call("saveAfterCallWebhook", [locationId], { body })) as ResponseOf<"saveAfterCallWebhook">;
     return (r.data ?? {}) as AfterCallWebhook;
   }
 
-  /** Send the test event to the saved URL. Returns only whether your endpoint answered 2xx, and its status. */
+  /**
+   * Send the test event to the saved URL. Returns only whether your endpoint answered 2xx, and its status.
+   * @deprecated Use `client.webhooks.testWebhook(webhookId)`, which sends a signed test event. The route answers until at least 5 April 2027 (its `Sunset` date).
+   */
   async testAfterCallWebhook(
     locationId: string,
   ): Promise<WebhookTestResult> {
-    const d = (await this.c.webhooks.testAfterCallWebhook(locationId)).data ?? {};
+    warnAfterCallDeprecated("client.intelligence.testAfterCallWebhook", "client.webhooks.testWebhook(webhookId)", this.quiet);
+    return this.sendAfterCallTest(locationId);
+  }
+
+  /** `testAfterCallWebhook` without the deprecation warning. @internal */
+  async sendAfterCallTest(locationId: string): Promise<WebhookTestResult> {
+    const r = (await this.c.core.call("testAfterCallWebhook", [locationId], {})) as ResponseOf<"testAfterCallWebhook">;
+    const d = r.data ?? {};
     return { success: Boolean(d.success), http_status: d.http_status ?? null };
   }
 
