@@ -1,6 +1,6 @@
 # Intelligence Cloud SDK for TypeScript
 
-`@intelligence-cloud/sdk` 0.4.0 (changes: `CHANGELOG.md`). The partner API for Node.js 20+ and Next.js server code (route handlers, server actions).
+`@intelligence-cloud/sdk` 0.5.0 (changes: `CHANGELOG.md`). The partner API for Node.js 20+ and Next.js server code (route handlers, server actions).
 
 - **Customers** (a reseller admin API key): the account layer, `client.accounts`, creates and maintains a customer on Base User and Base Manager licenses, beside one method per API operation (companies, locations, users, products, connectors, First Alert rules, Insights Hub).
 - **Conversations** (a frontline user's own API key): the conversation layer, `client.conversations`, gives a signed-in person their own calls, tasks and alerts; `client.intelligence` reads calls, transcripts, recording links, alerts, tasks and insights; and the After Call and First Alert webhooks.
