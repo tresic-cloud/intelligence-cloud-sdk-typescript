@@ -27,7 +27,7 @@ import {
   type TaskSearch,
   type TopicCallSearch,
 } from "./intelligence.js";
-import { mergeMappings, numbersFor, uuid4 } from "./util.js";
+import { isUuid, mergeMappings, numbersFor, uuid4 } from "./util.js";
 import { Accounts } from "./accounts.js";
 import { Conversations } from "./conversations.js";
 
@@ -91,12 +91,19 @@ type WrappedWebhookOps = DeprecatedWebhookOps | "createWebhookSigningSecret";
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
 
-/** The secret id at the end of `…/signing-secrets/{secretId}` (query ignored), or null for any other address. */
-function secretIdFromLocation(location: string | null | undefined): string | null {
+/**
+ * The secret id of `…/webhooks/{webhookId}/signing-secrets/{secretId}` (query and fragment ignored, with or
+ * without the /api/v1 prefix), or null for anything else: no Location, another webhook (ids compared in any
+ * case), or a secret id that is not a hyphenated UUID. The same rule as the Python SDK.
+ */
+function secretIdFromLocation(location: string | null | undefined, webhookId: string): string | null {
   if (!location) return null;
-  const parts = location.split("?", 1)[0]!.replace(/\/+$/, "").split("/");
-  const id = parts[parts.length - 1];
-  return parts.length >= 2 && parts[parts.length - 2] === "signing-secrets" && id ? id : null;
+  const parts = location.split("?", 1)[0]!.split("#", 1)[0]!.replace(/\/+$/, "").split("/");
+  const n = parts.length;
+  if (n < 4 || parts[n - 2] !== "signing-secrets" || parts[n - 4] !== "webhooks") return null;
+  if (parts[n - 3]!.toLowerCase() !== webhookId.toLowerCase()) return null;
+  const id = parts[n - 1]!;
+  return id.length === 36 && isUuid(id) ? id : null;
 }
 /**
  * `client.webhooks`. Spelled out so the published types carry the deprecations (inferred types drop TSDoc).
@@ -109,7 +116,7 @@ export type WebhooksNamespace = Omit<GeneratedWebhooks, WrappedWebhookOps> & {
    * so a network failure or 5xx is retried without making a second secret. A key you pass must be
    * non-blank text without control characters: otherwise `InvalidRequestError`, and nothing is sent. If the API answers that
    * this key already made a secret (409 `SECRET_ALREADY_CREATED`: the first try's reply was lost),
-   * the SDK reads that secret at the address the API names (`getWebhookSigningSecret`, an audited,
+   * the SDK reads that secret at the address the API names, when it is a secret of this webhook (`getWebhookSigningSecret`, an audited,
    * rate-limited view) and returns it; that reply has no `previous`. Any other 409 is thrown as
    * `ConflictError`, whose `location` holds the reply's `Location` header when there is one.
    */
@@ -226,7 +233,7 @@ export class Client {
         try {
           return (await c.call("createWebhookSigningSecret", [webhookId], { idempotencyKey: key })) as ResponseOf<"createWebhookSigningSecret">;
         } catch (err) {
-          const secretId = err instanceof ConflictError && err.code === "SECRET_ALREADY_CREATED" ? secretIdFromLocation(err.location) : null;
+          const secretId = err instanceof ConflictError && err.code === "SECRET_ALREADY_CREATED" ? secretIdFromLocation(err.location, webhookId) : null;
           if (secretId === null) throw err;
           return webhooks.getWebhookSigningSecret(webhookId, secretId);
         }

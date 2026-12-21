@@ -280,6 +280,40 @@ describe("signing secrets", () => {
     expect(requests).toHaveLength(1);
   });
 
+  const conflictAt = (location: string) => () =>
+    jsonResponse(409, { error: { code: "SECRET_ALREADY_CREATED", message: "m" } }, { location });
+  const OTHER_HOOK = "0193f2a0-0000-7000-8000-000000000099";
+
+  it.each([
+    ["another webhook", `/api/v1/webhooks/${OTHER_HOOK}/signing-secrets/${SECRET_ID}`],
+    ["a path ending in '..'", `/api/v1/webhooks/${HOOK}/signing-secrets/..`],
+    ["an encoded slash", `/api/v1/webhooks/${HOOK}/signing-secrets/a%2Fb`],
+    ["no secret id", `/api/v1/webhooks/${HOOK}/signing-secrets/`],
+    ["a secret id that is not a UUID", `/api/v1/webhooks/${HOOK}/signing-secrets/not-a-uuid`],
+    ["an unhyphenated UUID", `/api/v1/webhooks/${HOOK}/signing-secrets/${SECRET_ID.replace(/-/g, "")}`],
+    ["no webhooks segment", `/api/v1/hooks/${HOOK}/signing-secrets/${SECRET_ID}`],
+  ])("createWebhookSigningSecret: SECRET_ALREADY_CREATED at %s is thrown, nothing read", async (_what, location) => {
+    const { c, requests } = secretClient([conflictAt(location)]);
+    const e = await c.webhooks.createWebhookSigningSecret(HOOK).catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(ConflictError);
+    expect((e as ConflictError).location).toBe(location);
+    expect(requests).toHaveLength(1);
+  });
+
+  it.each([
+    ["the webhook id in upper case", `/api/v1/webhooks/${HOOK.toUpperCase()}/signing-secrets/${SECRET_ID}`],
+    ["no /api/v1 prefix", `/webhooks/${HOOK}/signing-secrets/${SECRET_ID}`],
+    ["a full URL with a query and fragment", `https://app.intelligence.cloud/api/v1/webhooks/${HOOK}/signing-secrets/${SECRET_ID}/?x=1#f`],
+  ])("createWebhookSigningSecret: SECRET_ALREADY_CREATED with %s recovers the secret", async (_what, location) => {
+    const { c, requests } = secretClient([conflictAt(location)]);
+    const r = await c.webhooks.createWebhookSigningSecret(HOOK);
+    expect(r.data?.signing_secret).toBe(WHSEC);
+    expect(requests.map((s) => `${s.method} ${s.path}`)).toEqual([
+      `POST /webhooks/${HOOK}/signing-secrets`,
+      `GET /webhooks/${HOOK}/signing-secrets/${SECRET_ID}`,
+    ]);
+  });
+
   it("a ConflictError keeps the reply's Location header", async () => {
     const { c } = secretClient([alreadyCreated], () => err(404, "NOT_FOUND"));
     await expect(c.webhooks.createWebhookSigningSecret(HOOK)).rejects.toBeInstanceOf(NotFoundError);
