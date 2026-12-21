@@ -1,4 +1,4 @@
-import { Core, type AuthMethod, type BodyOf, type ClientOptions, type ItemOf, type ResponseOf } from "./core.js";
+import { Core, warnAfterCallDeprecated, type AuthMethod, type BodyOf, type ClientOptions, type ItemOf, type ResponseOf } from "./core.js";
 import { ConflictError, ConnectorError, ConnectorTimeoutError, InvalidRequestError, ValidationError } from "./errors.js";
 import type { components } from "./generated/openapi.js";
 import {
@@ -189,8 +189,25 @@ export class Client {
     this.tasks = makeTasks(c);
     this.insights = makeInsights(c);
     const webhooks = makeWebhooks(c);
+    const quiet = c.quietDeprecations;
     this.webhooks = {
       ...webhooks,
+      getAfterCallWebhook: (locationId: string) => {
+        warnAfterCallDeprecated("client.webhooks.getAfterCallWebhook", "client.webhooks.listLocationWebhooks(locationId)", quiet);
+        return webhooks.getAfterCallWebhook(locationId);
+      },
+      saveAfterCallWebhook: (locationId: string, body: BodyOf<"saveAfterCallWebhook">) => {
+        warnAfterCallDeprecated(
+          "client.webhooks.saveAfterCallWebhook",
+          "client.webhooks.createLocationWebhook(locationId, body) or client.webhooks.updateWebhook(webhookId, body)",
+          quiet,
+        );
+        return webhooks.saveAfterCallWebhook(locationId, body);
+      },
+      testAfterCallWebhook: (locationId: string) => {
+        warnAfterCallDeprecated("client.webhooks.testAfterCallWebhook", "client.webhooks.testWebhook(webhookId)", quiet);
+        return webhooks.testAfterCallWebhook(locationId);
+      },
       createWebhookSigningSecret: async (webhookId: string, o: { idempotencyKey?: string } = {}) => {
         const key = o.idempotencyKey ?? (await uuid4());
         try {
@@ -583,11 +600,24 @@ export class Client {
   listTopicCalls(slug: string, filters?: TopicCallSearch) { return this.intelligence.listTopicCalls(slug, filters); }
   iterTopicCalls(slug: string, filters?: Omit<TopicCallSearch, "cursor"> & { maxItems?: number }) { return this.intelligence.iterTopicCalls(slug, filters); }
   /** @deprecated Use `client.webhooks.listLocationWebhooks` or `getWebhook`. See `Intelligence.getAfterCallWebhook`. */
-  getAfterCallWebhook(locationId: string) { return this.intelligence.getAfterCallWebhook(locationId); }
+  getAfterCallWebhook(locationId: string) {
+    warnAfterCallDeprecated("client.getAfterCallWebhook", "client.webhooks.listLocationWebhooks(locationId)", this.core.quietDeprecations);
+    return this.intelligence.afterCallWebhook(locationId);
+  }
   /** @deprecated Use `client.webhooks.createLocationWebhook` or `updateWebhook`. See `Intelligence.setAfterCallWebhook`. */
-  setAfterCallWebhook(locationId: string, url: string, enabled = true) { return this.intelligence.setAfterCallWebhook(locationId, url, enabled); }
+  setAfterCallWebhook(locationId: string, url: string, enabled = true) {
+    warnAfterCallDeprecated(
+      "client.setAfterCallWebhook",
+      "client.webhooks.createLocationWebhook(locationId, body) or client.webhooks.updateWebhook(webhookId, body)",
+      this.core.quietDeprecations,
+    );
+    return this.intelligence.saveAfterCallWebhook(locationId, url, enabled);
+  }
   /** @deprecated Use `client.webhooks.testWebhook`. See `Intelligence.testAfterCallWebhook`. */
-  testAfterCallWebhook(locationId: string) { return this.intelligence.testAfterCallWebhook(locationId); }
+  testAfterCallWebhook(locationId: string) {
+    warnAfterCallDeprecated("client.testAfterCallWebhook", "client.webhooks.testWebhook(webhookId)", this.core.quietDeprecations);
+    return this.intelligence.sendAfterCallTest(locationId);
+  }
   getFirstAlertWebhook(locationId: string) { return this.intelligence.getFirstAlertWebhook(locationId); }
   setFirstAlertWebhook(locationId: string, url: string | null) { return this.intelligence.setFirstAlertWebhook(locationId, url); }
   testFirstAlertWebhook(locationId: string, url?: string) { return this.intelligence.testFirstAlertWebhook(locationId, url); }

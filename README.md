@@ -223,7 +223,7 @@ Use these for look-ups. Alerts as they fire arrive on the [First Alert webhook](
 | `setFirstAlertWebhook(locationId, url \| null)` | admin | Read → merge → write, so monitored numbers are kept |
 | `testFirstAlertWebhook(locationId, url?)` | admin | Returns `{ success, http_status }` |
 
-The three After Call methods use the routes `/locations/{id}/after-call/automation`, which are deprecated: they keep working until at least 5 April 2027 (the `Sunset` date their replies carry once outbound webhooks are on). Move to [Outbound webhooks](#outbound-webhooks-signing-secrets-and-the-delivery-log), which add signing secrets, a delivery log and resend. The First Alert methods are unchanged.
+The three After Call methods use the routes `/locations/{id}/after-call/automation`, which are deprecated: they keep working until at least 5 April 2027 (the `Sunset` date their replies carry once outbound webhooks are on). Each one emits a `DeprecationWarning` (`IC_AFTER_CALL_WEBHOOK`) the first time it is called in a process, naming its replacement; `accounts.offboardCustomer` uses the route without warning. Move to [Outbound webhooks](#outbound-webhooks-signing-secrets-and-the-delivery-log), which add signing secrets, a delivery log and resend. The First Alert methods are unchanged.
 
 ## Outbound webhooks: signing secrets and the delivery log
 
@@ -675,7 +675,7 @@ That table is the whole supported surface; anything else on `FakeAPI` starts wit
 
 ## Upgrading from 0.4
 
-- Nothing you use today changes. `getAfterCallWebhook`, `setAfterCallWebhook` and `testAfterCallWebhook` (and `webhooks.getAfterCallWebhook`, `saveAfterCallWebhook`, `testAfterCallWebhook`) are deprecated: they keep working until at least 5 April 2027. Once outbound webhooks are on for your platform, move to `client.webhooks.listLocationWebhooks` / `createLocationWebhook` / `updateWebhook` / `testWebhook`; your existing After Call webhook is already listed there, with its signing secret.
+- Nothing you use today changes. `getAfterCallWebhook`, `setAfterCallWebhook` and `testAfterCallWebhook` (and `webhooks.getAfterCallWebhook`, `saveAfterCallWebhook`, `testAfterCallWebhook`) are deprecated: they keep working until at least 5 April 2027, and each emits a `DeprecationWarning` (`IC_AFTER_CALL_WEBHOOK`) once per process. Once outbound webhooks are on for your platform, move to `client.webhooks.listLocationWebhooks` / `createLocationWebhook` / `updateWebhook` / `testWebhook`; your existing After Call webhook is already listed there, with its signing secret.
 - When signing is on, verify each delivery with `verifyWebhook` and de-duplicate on `webhook-id`.
 - New error: `WebhookSignatureError` (`reason`).
 

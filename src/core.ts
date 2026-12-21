@@ -43,6 +43,27 @@ export function warnPasswordDeprecated(): void {
   else if (typeof console !== "undefined") console.warn(`DeprecationWarning: ${PASSWORD_DEPRECATION}`);
 }
 
+/** The date the After Call automation routes answer until, at least (their `Sunset` header). */
+export const AFTER_CALL_SUNSET = "5 April 2027";
+
+const afterCallWarned = new Set<string>();
+/**
+ * Warn that `method`, an After Call automation method, is deprecated in favour of `replacement`: a
+ * `DeprecationWarning` (code `IC_AFTER_CALL_WEBHOOK`), once per method per process. Silent for a client made
+ * with `quietDeprecations`. The SDK's own helpers that still need the route call it underneath, without this.
+ * @internal
+ */
+export function warnAfterCallDeprecated(method: string, replacement: string, quiet: boolean): void {
+  if (quiet || afterCallWarned.has(method)) return;
+  afterCallWarned.add(method);
+  const text =
+    `${method} is deprecated: the After Call automation route it uses will be removed, in a new major SDK version, ` +
+    `no sooner than ${AFTER_CALL_SUNSET}. Use ${replacement} instead (see https://docs.intelligence.cloud/sdk/events).`;
+  const p = (globalThis as { process?: { emitWarning?: (m: string, o: { type: string; code: string }) => void } }).process;
+  if (p && typeof p.emitWarning === "function") p.emitWarning(text, { type: "DeprecationWarning", code: "IC_AFTER_CALL_WEBHOOK" });
+  else if (typeof console !== "undefined") console.warn(`DeprecationWarning: ${text}`);
+}
+
 // ---------------------------------------------------------------- typing helpers
 type Camel<S extends string> = S extends `${infer A}_${infer B}` ? `${A}${Capitalize<Camel<B>>}` : S;
 type Loose<V> = V extends string ? V | Date : V;
