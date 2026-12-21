@@ -12,7 +12,9 @@ const HEADER_ID = "webhook-id";
 const HEADER_TIMESTAMP = "webhook-timestamp";
 const HEADER_SIGNATURE = "webhook-signature";
 const BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
-const TIMESTAMP_RE = /^[+-]?\d+$/;
+// Digits, as the platform's whsign.Verify takes them: a leading "+" is no Unix time a sender writes and is
+// refused as invalid_timestamp. A leading "-" is kept so a negative time is refused as too old (the shared vectors).
+const TIMESTAMP_RE = /^-?\d+$/;
 
 /** Request headers: a `Headers` object (fetch, edge runtimes) or a plain object such as Node's `req.headers`. */
 export type WebhookHeaders = Headers | { readonly [name: string]: string | readonly string[] | undefined };

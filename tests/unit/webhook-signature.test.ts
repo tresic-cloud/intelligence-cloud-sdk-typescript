@@ -90,6 +90,17 @@ describe("verifyWebhook", () => {
     await expect(verifyWebhook(BODY, headers(), SECRET)).rejects.toMatchObject({ reason: "timestamp_too_old" });
   });
 
+  // the backend's whsign.Verify takes digits only: a "+" is no Unix time a sender writes
+  it("refuses a timestamp with a leading '+' as invalid_timestamp, as the platform does", async () => {
+    const h = { ...headers(), "webhook-timestamp": `+${TS}` };
+    await expect(verifyWebhook(BODY, h, SECRET, { now: NOW })).rejects.toMatchObject({ reason: "invalid_timestamp" });
+  });
+
+  it("accepts the same timestamp with leading zeros, signed as the integer (as the platform does)", async () => {
+    const h = { ...headers(), "webhook-timestamp": `00${TS}` };
+    await expect(verifyWebhook(BODY, h, SECRET, { now: NOW })).resolves.toBe(ID);
+  });
+
   it("defaults the tolerance to 300 seconds", () => {
     expect(WEBHOOK_TOLERANCE_SECONDS).toBe(300);
   });
