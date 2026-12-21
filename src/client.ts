@@ -87,6 +87,10 @@ type GeneratedWebhooks = ReturnType<typeof makeWebhooks>;
 type DeprecatedWebhookOps = "getAfterCallWebhook" | "saveAfterCallWebhook" | "testAfterCallWebhook";
 type WrappedWebhookOps = DeprecatedWebhookOps | "createWebhookSigningSecret";
 
+// C0 controls and DEL: never valid in an Idempotency-Key header
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
+
 /** The secret id at the end of `…/signing-secrets/{secretId}` (query ignored), or null for any other address. */
 function secretIdFromLocation(location: string | null | undefined): string | null {
   if (!location) return null;
@@ -102,7 +106,8 @@ export type WebhooksNamespace = Omit<GeneratedWebhooks, WrappedWebhookOps> & {
    * Create a new signing secret. `POST /webhooks/{webhookId}/signing-secrets`
    *
    * Sends an `Idempotency-Key` (a new UUID unless you pass `{ idempotencyKey }`), reused on retries,
-   * so a network failure or 5xx is retried without making a second secret. If the API answers that
+   * so a network failure or 5xx is retried without making a second secret. A key you pass must be
+   * non-blank text without control characters: otherwise `InvalidRequestError`, and nothing is sent. If the API answers that
    * this key already made a secret (409 `SECRET_ALREADY_CREATED`: the first try's reply was lost),
    * the SDK reads that secret at the address the API names (`getWebhookSigningSecret`, an audited,
    * rate-limited view) and returns it; that reply has no `previous`. Any other 409 is thrown as
@@ -209,7 +214,15 @@ export class Client {
         return webhooks.testAfterCallWebhook(locationId);
       },
       createWebhookSigningSecret: async (webhookId: string, o: { idempotencyKey?: string } = {}) => {
-        const key = o.idempotencyKey ?? (await uuid4());
+        const given = o.idempotencyKey;
+        // a blank header is no key to the API, so a retry after a 5xx could make a second secret; a control
+        // character cannot go in a header at all. Both are refused before anything is sent.
+        if (given !== undefined && (typeof given !== "string" || given.trim() === "" || CONTROL_CHARS.test(given))) {
+          throw new InvalidRequestError(
+            "createWebhookSigningSecret: idempotencyKey must be non-blank text without control characters (a UUID is best), or left out for a new one.",
+          );
+        }
+        const key = given ?? (await uuid4());
         try {
           return (await c.call("createWebhookSigningSecret", [webhookId], { idempotencyKey: key })) as ResponseOf<"createWebhookSigningSecret">;
         } catch (err) {

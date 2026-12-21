@@ -205,6 +205,29 @@ describe("signing secrets", () => {
     expect(keys[1]).toBe("my-key-1");
   });
 
+  it.each([
+    ["empty", ""],
+    ["blank", "   "],
+    ["a line break", "key\r\nX-Injected: 1"],
+    ["a control character", "key\u0000"],
+    ["DEL", "key\u007f"],
+    ["not a string", 42 as unknown as string],
+  ])("createWebhookSigningSecret: a key that is %s is refused before sending", async (_what, key) => {
+    const { c, requests } = secretClient([created]);
+    const e = await c.webhooks.createWebhookSigningSecret(HOOK, { idempotencyKey: key }).catch((x) => x);
+    expect(e).toBeInstanceOf(InvalidRequestError);
+    expect(e.message).toBe(
+      "createWebhookSigningSecret: idempotencyKey must be non-blank text without control characters (a UUID is best), or left out for a new one.",
+    );
+    expect(requests).toHaveLength(0);
+  });
+
+  it("createWebhookSigningSecret: a key with inner spaces is sent as given", async () => {
+    const { c, posts } = secretClient([created]);
+    await c.webhooks.createWebhookSigningSecret(HOOK, { idempotencyKey: "rotate 2026 12" });
+    expect(posts().map((s) => s.headers["idempotency-key"])).toEqual(["rotate 2026 12"]);
+  });
+
   it("createWebhookSigningSecret: a 502 is retried once with the same key and returns the secret", async () => {
     const { c, posts } = secretClient([() => err(502, "BAD_GATEWAY"), created]);
     const r = await c.webhooks.createWebhookSigningSecret(HOOK);
