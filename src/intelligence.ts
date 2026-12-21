@@ -164,8 +164,8 @@ function renameLocationIds(f: object): Record<string, unknown> {
 }
 
 /**
- * Conversation intelligence (frontline credentials): calls, transcripts, alerts, tasks, insights,
- * and webhook configuration. Also available directly on the client (`client.searchCalls(...)`).
+ * Conversation intelligence (frontline credentials: a frontline user's own API key, or their email and
+ * password, deprecated): calls, transcripts, alerts, tasks, insights, and webhook configuration. Also available directly on the client (`client.searchCalls(...)`).
  */
 export class Intelligence {
   private roleCheck: Promise<Me> | null = null;

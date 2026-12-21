@@ -14,5 +14,7 @@ export default defineConfig({
     hookTimeout: live ? 300_000 : 15_000,
     // the live suite signs in once per client: never run its files in parallel
     fileParallelism: !live,
+    // npm run test:coverage: the SDK source only (reports go to coverage/, which git ignores)
+    coverage: { provider: "v8", include: ["src/**"], reporter: ["text", "json-summary"] },
   },
 });

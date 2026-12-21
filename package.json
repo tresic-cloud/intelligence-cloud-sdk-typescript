@@ -58,10 +58,12 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run tests/unit",
     "test:live": "IC_LIVE=1 vitest run tests/live",
-    "check": "npm run typecheck && npm test && npm run build"
+    "check": "npm run typecheck && npm test && npm run build",
+    "test:coverage": "vitest run tests/unit --coverage"
   },
   "devDependencies": {
     "@types/node": "20.19.43",
+    "@vitest/coverage-v8": "4.1.12",
     "openapi-typescript": "7.9.1",
     "tsup": "8.5.1",
     "typescript": "5.9.3",

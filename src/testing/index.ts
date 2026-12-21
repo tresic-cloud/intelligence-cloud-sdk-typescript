@@ -15,11 +15,15 @@
 import { Client, ConnectorSpec, InvalidRequestError, type Customer, type IntelligenceClientOptions } from "@intelligence-cloud/sdk";
 import { OPERATIONS } from "../generated/spec.js";
 import { maskedConfig } from "../secrets.js";
-import { isApiKey } from "../apikey.js";
+import { apiKeyChecksum, isApiKey } from "../apikey.js";
 import type { OperationSpec, QueryParamRule, ValueRule } from "../spec-types.js";
 
 export const RESELLER = "00000000-0000-4000-8000-0000000000aa";
-/** A fictional API key the fake accepts: `api.client({ apiKey: FAKE_API_KEY })` acts as the fake's reseller admin. The fake accepts any key with a valid shape and checksum. */
+/**
+ * A fictional API key the fake accepts: `api.client({ apiKey: FAKE_API_KEY })` acts as the fake's reseller admin.
+ * For a frontline user's own key, make another one: `api.client({ apiKey: api.newApiKey(), role: "user", asUser })`.
+ * The fake accepts any key with a valid shape and checksum.
+ */
 export const FAKE_API_KEY = "icl_live_HJI6vuAifyVe_Ydfo058NlTElsVwqOIb6WRZnVRgHsLJa65oxgZnklfB_0s3z7Z";
 /** A fictional API key the fake treats as revoked: every request answers 401 `API_KEY_INVALID`. */
 export const FAKE_REVOKED_API_KEY = "icl_live_000000000000_0000000000000000000000000000000000000000000_3x6H6V";
@@ -38,6 +42,7 @@ type Rec = Record<string, any>;
 type Out = [number, unknown] | Response;
 
 let counter = 0;
+let keyCounter = 0;
 /** A fresh fictional id (UUID shaped). */
 export function newId(): string {
   counter++;
@@ -312,6 +317,8 @@ export class FakeAPI {
   private _refresh = new Map<string, [string, string]>(); // unused refresh token -> [role, email]
   private _usedRefresh = new Map<string, string>(); // used refresh token -> email
   private _logins = new Map<string, string>(); // email -> role
+  private _keys = new Map<string, [string, string | null]>(); // API key -> [role, email of a seeded person or null]
+  private _revokedKeys = new Set<string>(); // keys revoked for good: their person or company was deactivated
   private _tokenN = 0;
   private _requestRole: string;
   private _requestEmail: string | null = null;
@@ -349,33 +356,58 @@ export class FakeAPI {
    * login); default the role given to FakeAPI. `asUser` (with role "user"): the user id or email of a person
    * `seedCustomer` created; the client signs in as them, so the calls, alerts, tasks and Insights Hub it sees
    * follow their license and teams. Clients for the same person share that login's sessions. `apiKey`: sign in
-   * with an API key instead (`FAKE_API_KEY`, or any key with a valid shape and checksum); the client acts as the
-   * fake's reseller admin, and the fake refuses what the platform refuses for a key (403 API_KEY_NOT_ALLOWED).
+   * with an API key instead (`FAKE_API_KEY`, `newApiKey()`, or any key with a valid shape and checksum). With no
+   * role (or "admin") the key acts as the fake's reseller admin, whatever role the fake was given. With role
+   * "user" it is a frontline user's own key and acts exactly as that person does with a password, conversation
+   * data included; add `asUser` for a seeded person. Deactivating that person, or their company, revokes the
+   * key for good (401 API_KEY_INVALID; reactivating does not bring it back). A key belongs to one login: giving
+   * it to another throws
+   * `InvalidRequestError`. The fake refuses what the platform refuses for any key (403 API_KEY_NOT_ALLOWED).
    * Other options go to Client, for example `maskNumbers: false`.
    * Waits (retries, connector checks) do not sleep unless you pass `sleep`.
    */
   client(options: { role?: "admin" | "user"; asUser?: string } & Omit<IntelligenceClientOptions, "email" | "password" | "fetch"> = {}): Client {
     const { role, asUser, ...rest } = options as { role?: string; asUser?: string } & Record<string, unknown>;
     if ("fetch" in rest) throw new InvalidRequestError("FakeAPI.client() wires the fake as fetch: do not pass fetch");
-    if ((rest as { apiKey?: unknown }).apiKey !== undefined) {
-      if (asUser !== undefined || (role !== undefined && (ROLES[role] ?? role) !== "reseller_admin")) {
-        throw new InvalidRequestError("apiKey: a key client acts as the reseller admin; leave out role and asUser");
-      }
-      return new Client({ sleep: async () => {}, random: () => 0.5, ...rest, fetch: this.fetch } as IntelligenceClientOptions);
-    }
     if (role !== undefined && !(role in ROLES) && !Object.values(ROLES).includes(role)) {
       throw new InvalidRequestError('role: "admin" or "user"');
     }
-    const r = role ? ROLES[role] ?? role : this._role;
+    const apiKey = (rest as { apiKey?: unknown }).apiKey;
+    // a key with no role is the reseller admin's, as before frontline users could own keys
+    const r = role ? ROLES[role] ?? role : apiKey !== undefined ? "reseller_admin" : this._role;
     let email = `${r === "reseller_admin" ? "admin" : "user"}.${this._logins.size + 1}@example.com`;
+    let person: string | null = null;
     if (asUser !== undefined) {
       if (r !== "frontline_user") throw new InvalidRequestError('asUser needs role: "user"');
       const user = [...this._users.values()].find((u) => u.id === asUser || u.email === asUser);
       if (!user) throw new InvalidRequestError("asUser: the user id or email of a person seedCustomer created");
       email = user.email;
+      person = user.email;
+    }
+    if (apiKey !== undefined) {
+      const owner: [string, string | null] = [r, person];
+      const held = typeof apiKey === "string" ? this._keys.get(apiKey) : undefined;
+      if (held && (held[0] !== owner[0] || held[1] !== owner[1])) {
+        throw new InvalidRequestError("This API key already belongs to another login in this fake; use api.newApiKey() for a second one.");
+      }
+      // Client checks the key's shape first, so a bad key is never recorded
+      const client = new Client({ sleep: async () => {}, random: () => 0.5, ...rest, fetch: this.fetch } as IntelligenceClientOptions);
+      this._keys.set(apiKey as string, owner);
+      return client;
     }
     this._logins.set(email, r);
     return new Client({ sleep: async () => {}, random: () => 0.5, ...rest, email, password: "fake-password", fetch: this.fetch, quietDeprecations: true } as IntelligenceClientOptions);
+  }
+
+  /**
+   * A new fictional API key with a valid shape and checksum, different from every key made before in this
+   * process. Use it to give a second login its own key: `api.client({ apiKey: api.newApiKey(), role: "user", asUser })`.
+   */
+  newApiKey(): string {
+    keyCounter++;
+    const n = keyCounter.toString(36).padStart(8, "0");
+    const body = `icl_live_fake${n}_FakeSecret${n.padStart(33, "0")}`;
+    return `${body}_${apiKeyChecksum(body)}`;
   }
 
   /** Every write request so far as `[method, path]`, oldest first. */
@@ -630,7 +662,7 @@ export class FakeAPI {
     const bearer = (headers.get("authorization") ?? "").replace(/^Bearer /, "");
     const withKey = bearer.startsWith("icl_");
     if (withKey) {
-      if (!isApiKey(bearer) || bearer === FAKE_REVOKED_API_KEY) {
+      if (!isApiKey(bearer) || bearer === FAKE_REVOKED_API_KEY || this._keyOwnerDeactivated(bearer)) {
         return errorResponse(401, "API_KEY_INVALID", "The API key cannot be used.", { "www-authenticate": 'Bearer error="invalid_token"' });
       }
       if (keyRefused(method, path, body)) return errorResponse(403, "API_KEY_NOT_ALLOWED", "API keys cannot be used for this request.");
@@ -651,7 +683,8 @@ export class FakeAPI {
     }
     if (path === "/auth/logout") return json(204, undefined);
     if (withKey) {
-      [this._requestRole, this._requestEmail] = ["reseller_admin", null];
+      // a key the fake gave to a login acts as that login; any other valid key is the reseller admin's
+      [this._requestRole, this._requestEmail] = this._keys.get(bearer) ?? ["reseller_admin", null];
     } else {
       const token = (headers.get("authorization") ?? "").replace("Bearer ", "");
       const who = this._access.get(token);
@@ -847,6 +880,22 @@ export class FakeAPI {
 
   // ------------------------------------------------------------------ routes
 
+  /**
+   * True when the key cannot be used because of its owner: revoked for good when its person or their company
+   * was deactivated (reactivating brings it back on neither), or its person is deactivated now. The platform
+   * answers 401.
+   */
+  private _keyOwnerDeactivated(key: string): boolean {
+    if (this._revokedKeys.has(key)) return true;
+    const email = this._keys.get(key)?.[1] ?? null;
+    return email !== null && [...this._users.values()].some((u) => u.email === email && u.status === "deactivated");
+  }
+
+  /** Revoke for good every key bound to a seeded person with one of these emails, as the platform does. */
+  private _revokeKeysOf(emails: Set<string>): void {
+    for (const [key, [, email]] of this._keys) if (email !== null && emails.has(email)) this._revokedKeys.add(key);
+  }
+
   /** The seeded person this request signed in as (`client({ asUser })`), or null for a generic login. */
   private _viewer(): Rec | null {
     if (this._requestRole !== "frontline_user" || !this._requestEmail) return null;
@@ -938,6 +987,8 @@ export class FakeAPI {
       const c = get(api._companies, cid);
       if (!c.is_active) return conflict("Company is already inactive");
       c.is_active = false;
+      // company_deactivated: every key of the company's people is revoked for good
+      api._revokeKeysOf(new Set([...api._users.values()].filter((u) => u.company_id === cid).map((u) => u.email)));
       return [200, res("company", c)];
     });
     this._on("POST", "/companies/{}/reactivate", (_r, _b, cid) => {
@@ -1117,6 +1168,7 @@ export class FakeAPI {
       const u = get(api._users, uid);
       if (u.status === "deactivated") return conflict("User is already deactivated");
       u.status = "deactivated";
+      api._revokeKeysOf(new Set([u.email])); // owner_deactivated: reactivating does not bring the keys back
       return getUser(uid);
     });
     this._on("POST", "/companies/{}/users/{}/resend-invitation", (_r, _b, _c, uid) => {
