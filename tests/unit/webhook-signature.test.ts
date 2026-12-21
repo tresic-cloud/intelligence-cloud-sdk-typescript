@@ -96,6 +96,11 @@ describe("verifyWebhook", () => {
     await expect(verifyWebhook(BODY, h, SECRET, { now: NOW })).rejects.toMatchObject({ reason: "invalid_timestamp" });
   });
 
+  it.each(["-1614265330", "-0"])("refuses a negative timestamp (%s) as invalid_timestamp, as the platform does", async (ts) => {
+    const h = { ...headers(), "webhook-timestamp": ts };
+    await expect(verifyWebhook(BODY, h, SECRET, { now: NOW })).rejects.toMatchObject({ reason: "invalid_timestamp" });
+  });
+
   it("accepts the same timestamp with leading zeros, signed as the integer (as the platform does)", async () => {
     const h = { ...headers(), "webhook-timestamp": `00${TS}` };
     await expect(verifyWebhook(BODY, h, SECRET, { now: NOW })).resolves.toBe(ID);
