@@ -8,7 +8,7 @@ Files to copy into a Next.js 15 app (Node.js runtime):
 | `lib/auth.ts` | `requireSignedIn()`: your sign-in check. Refuses everyone until you wire it to your own sign-in |
 | `lib/webhook-token.ts` | Path-token check for the webhook routes (32 characters minimum, constant-time compare) |
 | `app/api/ic-webhook/[token]/route.ts` | After Call webhook receiver: path token, size cap, parse, ignore unknown types, de-duplicate, answer fast, read the call after the response |
-| `app/api/ic-alert-webhook/[token]/route.ts` | First Alert webhook receiver: path token, read the alert id, de-duplicate, answer fast, then fetch the alert and its call |
+| `app/api/ic-alert-webhook/[token]/route.ts` | First Alert webhook receiver (test requests only): path token, read the alert id, de-duplicate, answer fast, then fetch the alert and its call |
 | `app/calls/actions.ts` | Server action that searches calls by phone number or text, for the signed-in viewer's locations only |
 | `app/calls/page.tsx` | A search form using the action |
 

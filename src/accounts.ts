@@ -52,6 +52,7 @@ export { ConnectorSpec } from "./secrets.js";
 export const PRODUCT_KEYS = ["after-call-copilot", "first-alert-copilot", "insights-hub"] as const;
 const AFTER_CALL = "after-call-copilot";
 const FIRST_ALERT = "first-alert-copilot";
+const BASE_USER_PRODUCTS = [AFTER_CALL, FIRST_ALERT] as const;
 const INSIGHTS_HUB = "insights-hub";
 const INTEGRATION_DEPARTMENT = "integration";
 const COMPANY_NAME_CONFLICT = "company_name_conflict";
@@ -1464,11 +1465,13 @@ export class Accounts {
     }
     const conn = new Map(cust.teams.map((t) => [t.locationId, t.connectorId] as const));
     const ownLine = p.teams.some((lid) => conn.get(lid) && p.numbers(conn.get(lid)).length > 0);
-    const onlyAfterCall = p.teams.length > 0 && p.teams.every((lid) => {
+    // After Call, and First Alert for the alerts assigned to them: in no alert group, so they see no
+    // others. After Call alone is a Base User too (set up before 0.5.1).
+    const productsOk = p.teams.length > 0 && p.teams.every((lid) => {
       const prods = p.locs.get(lid)!.products;
-      return prods.size === 1 && prods.has(AFTER_CALL);
+      return prods.has(AFTER_CALL) && (prods.size === 1 || (prods.size === 2 && prods.has(FIRST_ALERT) && !inAlertGroups));
     });
-    if (onlyAfterCall && ownLine && !(mgmt !== null && p.locs.has(mgmt))) {
+    if (productsOk && ownLine && !(mgmt !== null && p.locs.has(mgmt))) {
       p.license = "base_user";
       return;
     }
@@ -1497,7 +1500,7 @@ export class Accounts {
   /**
    * The team line this person owns: anyone active on the team, not a Base Manager or integration user,
    * with After Call on there and exactly one number on its connector. A Base User normally; also
-   * someone read back as "other" (for example with First Alert switched on in the app), whose line is
+   * someone read back as "other" (for example added to an alert group in the app), whose line is
    * never taken away.
    */
   private ownedLine(p: Person, team: Team): string | null {
@@ -1581,8 +1584,8 @@ export class Accounts {
   /**
    * Everyone active at the customer's locations, with license, teams and lines.
    *
-   * `license`: "base_user", "base_manager", "integration" or "other". A Base User has After Call on and
-   * their own line mapped; a Base Manager has all three products, is on Management and is in the alert
+   * `license`: "base_user", "base_manager", "integration" or "other". A Base User has After Call and
+   * First Alert on (or After Call alone), is in no alert group and has their own line mapped; a Base Manager has all three products, is on Management and is in the alert
    * groups of at least one team; an integration user is tagged as one; anyone else is "other", listed
    * so it can be corrected.
    */
@@ -1833,7 +1836,8 @@ export class Accounts {
   // ------------------------------------------------------------------ people: helpers
 
   /**
-   * Add a Base User: created without an invitation, After Call on, their line mapped on the team's
+   * Add a Base User: created without an invitation, After Call on, First Alert on for the alerts
+   * assigned to them (they join no alert group, so they see no others), their line mapped on the team's
    * connector and added to the team's First Alert and Insights Hub lines and to every Base Manager and
    * integration user of the team, then the invitation (if `invite`). If the line cannot be mapped,
    * AccountError (cause ExtensionMappingError) is thrown and no invitation is sent.
@@ -1861,7 +1865,7 @@ export class Accounts {
       result.userId = uid;
       result.created = created;
       run.step = "products";
-      await this.productsOn(t.locationId, uid, [AFTER_CALL]);
+      await this.productsOn(t.locationId, uid, BASE_USER_PRODUCTS);
       run.step = "alert_email";
       await this.emailOff(t.locationId, uid, created, detail.status);
       run.step = "line";
@@ -1988,8 +1992,8 @@ export class Accounts {
    * Base User to Base Manager (`to: "base_manager"`): their own line moves to Management and they get
    * the products, team lines and groups of `teams` (default: their teams); teams they were on and that
    * are not in `teams` are left.
-   * Base Manager to Base User (`to: "base_user"`): groups, team lines, the extra products and
-   * Management are removed; they keep one team (`teams[0]`, default their first) and their own line
+   * Base Manager to Base User (`to: "base_user"`): groups, team lines, Insights Hub and
+   * Management are removed; they keep After Call, and First Alert for the alerts assigned to them; they keep one team (`teams[0]`, default their first) and their own line
    * (`line`, default their Management line), which is added to that team's lists.
    *
    * Safe to run again, also after an AccountError: a person part-way through the change is recognised
@@ -2097,8 +2101,8 @@ export class Accounts {
     run.step = "groups";
     for (const t of this.locationsOf(cust)) if (p.locs.has(t.locationId)) await this.leaveGroups(t.locationId, p.id);
     run.step = "products";
-    await this.productsOff(keep.locationId, p.id, [FIRST_ALERT, INSIGHTS_HUB]);
-    await this.productsOn(keep.locationId, p.id, [AFTER_CALL]);
+    await this.productsOff(keep.locationId, p.id, [INSIGHTS_HUB]);
+    await this.productsOn(keep.locationId, p.id, BASE_USER_PRODUCTS);
     run.step = "monitor_all";
     await this.monitorAllOff(keep.locationId);
     run.step = "lines"; // one write: only their own line, on the team's connector
@@ -2119,6 +2123,10 @@ export class Accounts {
    * Move a Base User (membership and line) to another team, or swap one of a Base Manager's teams for
    * another. Calls captured before the move stay with the old team (`Member.notes` says so). Safe to
    * run again, also after an AccountError: the move continues.
+   *
+   * If they still hold open tasks at a location they leave, the platform refuses the last step: AccountError
+   * whose cause is ConflictError (OPEN_TASKS_AT_REMOVED_LOCATIONS). Finish with `client.users.updateCompanyUser`, sending the
+   * `location_ids` to keep and `open_task_handoffs` for the locations they leave.
    */
   async moveUser(customer: CustomerArg, userId: string, options: { fromTeam: TeamArg; toTeam: TeamArg }): Promise<Member> {
     checkCustomerRef(customer);
@@ -2160,7 +2168,7 @@ export class Accounts {
         run.step = "locations";
         await this.addLocations(cust, p.id, [dst.locationId]);
         run.step = "products";
-        await this.productsOn(dst.locationId, p.id, [AFTER_CALL]);
+        await this.productsOn(dst.locationId, p.id, BASE_USER_PRODUCTS);
         run.step = "alert_email";
         const status = (unwrap(await this.c.users.getCompanyUser(cust.companyId, p.id)) ?? {}).status;
         await this.emailOff(dst.locationId, p.id, false, status);

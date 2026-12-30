@@ -306,7 +306,7 @@ describe("the fake and keys", () => {
   });
 });
 
-// IDB-3188 (story IDB-3180): a frontline user may own an API key. The key acts exactly as that person, conversation
+// A frontline user may own an API key. The key acts exactly as that person, conversation
 // data included. Admin and reseller keys still get no conversation data.
 describe("the fake and a frontline user's own key", () => {
   async function seeded() {

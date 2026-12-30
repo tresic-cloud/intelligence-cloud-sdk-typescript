@@ -6,7 +6,6 @@
 //   IC_API_KEY=... node examples/node/manage-webhooks.mjs failed <webhookId>                 (failed deliveries, newest first)
 //   IC_API_KEY=... node examples/node/manage-webhooks.mjs resend <webhookId> <deliveryId>
 // A signing secret is printed nowhere: it goes to the file IC_SECRET_FILE names (mode 0600), for your secret store.
-// The routes answer 404 until outbound webhooks are switched on for your platform.
 import { writeFileSync } from "node:fs";
 import { Client, ConflictError, NotFoundError, RateLimitError } from "../../dist/index.js";
 
@@ -60,7 +59,7 @@ try {
       process.exitCode = 2;
   }
 } catch (err) {
-  if (err instanceof NotFoundError) console.error("Not found: check the id, and that outbound webhooks are on for your platform.");
+  if (err instanceof NotFoundError) console.error("Not found: check the id, and that this key can see it.");
   else if (err instanceof ConflictError) console.error(`Conflict (${err.code}): ${command === "resend" ? "still sending, older than 30 days, or the webhook is off" : "the location already has a webhook for that event"}.`);
   else if (err instanceof RateLimitError) console.error(`Rate limited: try again in ${err.retryAfter ?? "a few"} seconds.`);
   else throw err;

@@ -1,4 +1,5 @@
 // First Alert webhook receiver: app/api/ic-alert-webhook/[token]/route.ts
+// It receives test requests only: the alerts that fire are not sent to it.
 //
 // Register the URL as the location's First Alert webhook, with a long random token in the path
 // (never in a query string):

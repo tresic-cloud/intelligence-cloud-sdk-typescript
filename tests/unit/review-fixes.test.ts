@@ -189,7 +189,7 @@ describe("resume after a stop", () => {
         expect(sorted((x.error.result as any).lines)).toEqual(["201", "900"]);
         expect(api._mappings.get(m.userId)).toEqual([{ connector_id: t.connectorId, monitored_numbers: ["900"] }]);
         expect(sorted(api.faNumbers(t.locationId))).toEqual(["201", "900"]);
-        expect(api.products(m.userId, t.locationId)).toEqual(new Set(["after-call-copilot"]));
+        expect(api.products(m.userId, t.locationId)).toEqual(new Set(["after-call-copilot", "first-alert-copilot"]));
         expect(api._users.get(m.userId)._locations).toEqual([t.locationId]);
         expect([...api._groups.values()].every((g) => !g.members.includes(m.userId))).toBe(true);
         expect(api.numbers(x.u.userId)).toEqual(["201"]);
@@ -410,7 +410,7 @@ describe("syncLines and other", () => {
     const t = cust.teams[0]!;
     const u = await c.accounts.addBaseUser(cust, person(1), { team: t, line: "201", invite: false });
     const m = await c.accounts.addBaseManager(cust, person(9), { teams: [t], line: "900", invite: false });
-    api.products(u.userId, t.locationId).add("first-alert-copilot"); // switched on in the app
+    api._groups.get(t.groups.customerThreats!)!.members.push(u.userId); // put in an alert group in the app
     expect((await c.accounts.listMembers(cust)).filter((x) => x.userId === u.userId).map((x) => x.license)).toEqual(["other"]);
     const plan = (await c.accounts.syncLines(cust, { dryRun: true })).teams[t.locationId]!;
     expect(plan.other).toEqual([u.userId]);
@@ -676,7 +676,7 @@ describe("names", () => {
     expect(c.accounts).toBeDefined();
     expect(c.conversations).toBeDefined();
     expect(c.searchCalls).toBeTypeOf("function"); // read shortcuts stay
-    expect(mod.SDK_VERSION).toBe("0.5.0");
+    expect(mod.SDK_VERSION).toBe("0.5.1");
   });
 });
 

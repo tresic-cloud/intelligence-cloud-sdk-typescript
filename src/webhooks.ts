@@ -105,7 +105,7 @@ const iso = (d: Date) => d.toISOString().replace(/\.000Z$/, "Z");
  * A First Alert delivery. Take the alert id, answer 2xx, then read the alert with
  * `client.conversations.alert(event.alertId)`. Printing it shows only the alert id and time.
  *
- * The First Alert payload is not final. The published schema is an open object (alert id, rule, location,
+ * The First Alert webhook receives test requests only, and its payload is not final. The published schema is an open object (alert id, rule, location,
  * call, time). The parser needs only an alert id: letters, digits, "-" and "_" (at most 128) under
  * `alert_id`, else `alert.id`, else `id`; the first of these present decides. Rule, location, call and
  * time are read from the shapes seen today and are null when absent. `raw` is the whole payload as

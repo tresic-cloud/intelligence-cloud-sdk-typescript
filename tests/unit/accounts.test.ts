@@ -391,7 +391,7 @@ describe("people", () => {
     const create = api.requests.find((x) => x.method === "POST" && x.path.endsWith("/users") && x.body.email === "user1@example.com")!.body;
     expect(create.send_invitation).toBe(false);
     expect(create.location_ids).toEqual([team.locationId]);
-    expect(api.products(bu.userId, team.locationId)).toEqual(new Set(["after-call-copilot"]));
+    expect(api.products(bu.userId, team.locationId)).toEqual(new Set(["after-call-copilot", "first-alert-copilot"]));
     expect(api._mappings.get(bu.userId)).toEqual([{ connector_id: team.connectorId, monitored_numbers: ["2101"] }]);
     expect(api.faNumbers(team.locationId)).toEqual(["2101"]);
     expect(api.ihNumbers(team.locationId)).toEqual(["2101"]);
@@ -631,7 +631,7 @@ describe("acceptance", () => {
     expect(down.license).toBe("base_user");
     expect(down.lines).toEqual(["2103"]);
     expect(api._mappings.get(ben.userId)).toEqual([{ connector_id: main.connectorId, monitored_numbers: ["2103"] }]);
-    expect(api.products(ben.userId, main.locationId)).toEqual(new Set(["after-call-copilot"]));
+    expect(api.products(ben.userId, main.locationId)).toEqual(new Set(["after-call-copilot", "first-alert-copilot"]));
     expect(api._users.get(ben.userId)._locations).not.toContain(mgmt.locationId);
     expect([...api._groups.values()].every((g) => !g.members.includes(ben.userId))).toBe(true);
     expect(sorted(api.faNumbers(main.locationId))).toEqual(["2101", "2103"]);

@@ -1,4 +1,4 @@
-// The After Call automation methods are deprecated (IDB-3486): they still work, and each one warns at run
+// The After Call automation methods are deprecated: they still work, and each one warns at run
 // time (a DeprecationWarning, once per method per process) naming its replacement and the route's Sunset
 // date, as the Python and PHP SDKs do. The SDK's own helpers that still need the route (offboardCustomer)
 // stay quiet, so the warning is only ever about the caller's own code.

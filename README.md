@@ -1,6 +1,6 @@
 # Intelligence Cloud SDK for TypeScript
 
-`@intelligence-cloud/sdk` 0.5.0 (changes: `CHANGELOG.md`). The partner API for Node.js 20+ and Next.js server code (route handlers, server actions).
+`@intelligence-cloud/sdk` 0.5.1 (changes: `CHANGELOG.md`). The partner API for Node.js 20+ and Next.js server code (route handlers, server actions).
 
 - **Customers** (a reseller admin API key): the account layer, `client.accounts`, creates and maintains a customer on Base User and Base Manager licenses, beside one method per API operation (companies, locations, users, products, connectors, First Alert rules, Insights Hub).
 - **Conversations** (a frontline user's own API key): the conversation layer, `client.conversations`, gives a signed-in person their own calls, tasks and alerts; `client.intelligence` reads calls, transcripts, recording links, alerts, tasks and insights; and the After Call and First Alert webhooks.
@@ -17,11 +17,11 @@ npm install @intelligence-cloud/sdk
 
 The package holds only the compiled SDK and pulls in no dependencies.
 
-Alternative, from the source download: it includes a packed build, `intelligence-cloud-sdk-0.5.0.tgz`.
+Alternative, from the source download: it includes a packed build, `intelligence-cloud-sdk-0.5.1.tgz`.
 
 ```bash
 unzip typescript.zip -d vendor-src          # creates vendor-src/typescript
-npm install ./vendor-src/typescript/intelligence-cloud-sdk-0.5.0.tgz    # from your project
+npm install ./vendor-src/typescript/intelligence-cloud-sdk-0.5.1.tgz    # from your project
 ```
 
 ```ts
@@ -35,7 +35,7 @@ To rebuild from source: `npm install && npm run build && npm pack` in the SDK fo
 
 ## Credentials
 
-Every client signs in with an **API key**. A reseller admin's key manages customers and users; to get one, email support@tresic.cloud. A frontline user's own key reads that person's conversation data; they create it themselves on the web app's API Keys page (see "A frontline user's own key").
+Every client signs in with an **API key**. A reseller admin's key manages customers and users; create it on the web app's API Keys page, signed in as that admin. A frontline user's own key reads that person's conversation data; they create it themselves on the web app's API Keys page (see "A frontline user's own key").
 
 ```ts
 const admin = new Client({ apiKey: process.env.IC_API_KEY! });
@@ -50,7 +50,7 @@ const data = new Client({ apiKey: process.env.IC_USER_API_KEY! });   // a frontl
 - Some requests are not available with an API key: sign-in, the MFA settings (`mfa_enforced` on `updateCompany`, and `getCompaniesMfaSummary`), the product list and the connector types. They throw `ApiKeyNotAllowedError`; `operation` names the request (`"PATCH /companies/{companyId}"`). The client throws it before sending for sign-in and the MFA settings, which no key will ever make; the product and connector-type lists are sent, so they work once the platform opens them to keys. `CustomerSpec.mfaOff` throws it before anything is sent. `logout()` throws `InvalidRequestError`.
 - Keep the key in a secrets manager. Never put it in source code, a repository, a ticket, chat or email. The SDK removes keys from every error message it produces. `client.authMethod` says how a client signs in; the key itself is never exposed.
 
-**Email and password sign-in is deprecated** and will be retired on 31 March 2027. It still works in 0.5.0, and the client emits one `DeprecationWarning` (`IC_PASSWORD_SIGN_IN`) per process. Conversation reads (`client.conversations`, `client.intelligence`) work with a frontline user's own API key; a frontline user's email and password also still work for them until that date. Use either `apiKey` or `email` and `password`, never both.
+**Email and password sign-in is deprecated** and will be retired on 31 March 2027. It still works, and the client emits one `DeprecationWarning` (`IC_PASSWORD_SIGN_IN`) per process. Conversation reads (`client.conversations`, `client.intelligence`) work with a frontline user's own API key; a frontline user's email and password also still work for them until that date. Use either `apiKey` or `email` and `password`, never both.
 
 Use one client per credential:
 
@@ -202,7 +202,7 @@ Call filters:
 
 Alert filters: `alertName` (exact, case-sensitive rule name), `numbers` (up to 25; formatting is stripped to digits; substring match on caller or callee), `text` (names, numbers, summary, or an alert id), `sentiment`, `dateFrom`, `dateTo`, `locationIds`, `topic` (exact topic slug), `companyId`, `limit`, `cursor`.
 
-Use these for look-ups. Alerts as they fire arrive on the [First Alert webhook](#receiving-the-first-alert-webhook); calls arrive on the After Call webhook. Don't poll the API for new data: read it when a person asks for something or when a webhook tells you to fetch details, and run scheduled jobs (exports, digests) at most once a day over a bounded date window.
+Use these for look-ups. Calls arrive on the After Call webhook as they are processed; the [First Alert webhook](#receiving-the-first-alert-webhook) receives test requests only. Don't poll the API for new data: read it when a person asks for something or when a webhook tells you to fetch details, and run scheduled jobs (exports, digests) at most once a day over a bounded date window.
 
 ### Tasks and insights
 
@@ -223,11 +223,11 @@ Use these for look-ups. Alerts as they fire arrive on the [First Alert webhook](
 | `setFirstAlertWebhook(locationId, url \| null)` | admin | Read → merge → write, so monitored numbers are kept |
 | `testFirstAlertWebhook(locationId, url?)` | admin | Returns `{ success, http_status }` |
 
-The three After Call methods use the routes `/locations/{id}/after-call/automation`, which are deprecated: they keep working until at least 5 April 2027 (the `Sunset` date their replies carry once outbound webhooks are on). Each one emits a `DeprecationWarning` (`IC_AFTER_CALL_WEBHOOK`) the first time it is called in a process, naming its replacement; `accounts.offboardCustomer` uses the route without warning. Move to [Outbound webhooks](#outbound-webhooks-signing-secrets-and-the-delivery-log), which add signing secrets, a delivery log and resend. The First Alert methods are unchanged.
+The three After Call methods use the routes `/locations/{id}/after-call/automation`, which are deprecated: they keep working until at least 5 April 2027 (the `Sunset` date their replies carry). Each one emits a `DeprecationWarning` (`IC_AFTER_CALL_WEBHOOK`) the first time it is called in a process, naming its replacement; `accounts.offboardCustomer` uses the route without warning. Move to [Outbound webhooks](#outbound-webhooks-signing-secrets-and-the-delivery-log), which add signing secrets, a delivery log and resend. The First Alert methods are unchanged.
 
 ## Outbound webhooks: signing secrets and the delivery log
 
-One webhook model for every event Intelligence Cloud sends to your systems. A location's After Call webhook is the first kind. These methods are on `client.webhooks` and need the `calls:write` scope: an API key with it, or a reseller admin, customer admin, or location admin login (location admins for their own locations). Frontline and reseller support logins get 403. **The routes answer 404 until outbound webhooks are switched on for your platform**; until then use the After Call methods above.
+One webhook model for every event Intelligence Cloud sends to your systems. A location's After Call webhook is the first kind. These methods are on `client.webhooks` and need the `calls:write` scope: an API key with it, or a reseller admin, customer admin, or location admin login (location admins for their own locations). Frontline and reseller support logins get 403.
 
 | Method | Route | Does |
 |---|---|---|
@@ -244,14 +244,14 @@ One webhook model for every event Intelligence Cloud sends to your systems. A lo
 | `getWebhookDelivery(webhookId, deliveryId)` | `GET …/deliveries/{id}` | One delivery with its `attempts`, oldest first |
 | `resendWebhookDelivery(webhookId, deliveryId)` | `POST …/deliveries/{id}/attempts` | Sends it again (202): same `webhook-id`, same body, signed with the current secret. 409 while it is still `waiting` or `sending`, once its body was cleared after 30 days, or when the webhook is off. At most 30 an hour |
 
-- `events` is `["end_of_call_summary"]` today. `first_alert_triggered` is refused with 422 `EVENT_NOT_SUPPORTED` until First Alert moves onto this model. A location has one webhook per event: a second gets 409 (`ConflictError`).
+- `events` is `["end_of_call_summary"]` today. `first_alert_triggered` is refused with 422 `EVENT_NOT_SUPPORTED`. A location has one webhook per event: a second gets 409 (`ConflictError`).
 - **Treat a signing secret like a password.** Put it straight into your secret store; never log it or print the reply that carries it. Create and view replies are sent with `Cache-Control: no-store`.
 - **Replacing a secret:** call `createWebhookSigningSecret`, deploy the new secret to your receiver, and you are done. For 24 hours every delivery carries two signatures, one per secret, so a receiver holding either one verifies.
 - `createLocationWebhook`, `testWebhook` and `resendWebhookDelivery` are never repeated after a 5xx or a lost answer (reads, updates and deletes are, as described under "Retries"); read the webhook or the delivery log before you try again.
 - `createWebhookSigningSecret` sends an `Idempotency-Key` (pass `{ idempotencyKey }` to choose it: non-blank, no control characters, or `InvalidRequestError` before anything is sent) and is retried like user create. If an earlier try already made the secret and only its answer was lost, the API answers `409 SECRET_ALREADY_CREATED` with the secret's address; the SDK then reads that secret (an audited view) and returns it, without `previous`. Any other 409 is thrown as `ConflictError`, whose `.location` holds the `Location` header when there is one (null otherwise).
 - A delivery's `id` is the `webhook-id` header your receiver saw. `subject_id` is the call id. `last_error_class` is one of `timeout`, `connect`, `tls`, `blocked_address`, `redirect`, `unknown_outcome`, `http_4xx`, `http_5xx`. The body sent is never returned.
 - `receiver_drops_duplicates: true` tells the platform your receiver drops repeats by `webhook-id`, so a request that was sent but got no answer may be sent again.
-- Errors: 404 `NotFoundError` (unknown, another tenant's, or the routes are off), 409 `ConflictError`, 422 `ValidationError` (a URL that is not HTTPS or points at a private address), 429 `RateLimitError`, 503 `ApiError` with code `SIGNING_UNAVAILABLE` (nothing was sent).
+- Errors: 404 `NotFoundError` (unknown, or outside your login's reach), 409 `ConflictError`, 422 `ValidationError` (a URL that is not HTTPS or points at a private address), 429 `RateLimitError`, 503 `ApiError` with code `SIGNING_UNAVAILABLE` (nothing was sent).
 
 ```ts
 const { data: hook } = await admin.webhooks.createLocationWebhook(locationId, {
@@ -304,7 +304,7 @@ export async function POST(request: Request) {
 
 Each processed call at the location is POSTed to the URL (`type: "end_of_call_summary"`). The webhook covers **every call at the location**, whatever users' number mappings say.
 
-- Use HTTPS and a token of at least 32 random characters in the URL **path** (never a query string), one per location. Compare it in constant time (`crypto.timingSafeEqual`). Until signing is on for your platform, deliveries are not signed and the URL is the secret. Once your webhook has a signing secret, check every delivery with `verifyWebhook` ([Verifying a signed delivery](#verifying-a-signed-delivery)). Keep the path out of your proxy, CDN and APM logs.
+- Use HTTPS and a token of at least 32 random characters in the URL **path** (never a query string), one per location. Compare it in constant time (`crypto.timingSafeEqual`). The path is a second check beside the signature: check every After Call delivery with `verifyWebhook` ([Verifying a signed delivery](#verifying-a-signed-delivery)). Keep the path out of your proxy, CDN and APM logs.
 - Answer 2xx within 2 seconds and do the work after responding. Redirects count as failures.
 - Answer 2xx to event types you don't handle (`isUnknownEvent`) and ignore them. Answer 400 only for a body that isn't JSON, 413 for a body over 256 KB, 404 for a wrong token.
 - Treat the event as a notification: read the call with `getCall(event.call.id)` before you write anything from it into another system. A 404 means drop it.
@@ -341,9 +341,9 @@ The Next.js route handler in `examples/nextjs/app/api/ic-webhook/[token]/route.t
 
 ## Receiving the First Alert webhook
 
-Webhooks are how your integration hears about new calls and alerts: the After Call webhook for every call, the First Alert webhook for each alert as it fires. Subscribe to them; don't poll the API for new data.
+The After Call webhook is how your integration hears about new calls: it sends one event for every call. Subscribe to it; don't poll the API for new data.
 
-The First Alert webhook posts the alert that fired: the alert id, the rule, the location, the call and the time. **The First Alert payload is not final yet.** `parseFirstAlertEvent` returns a `FirstAlertEvent`: `alertId` (letters, digits, `-` and `_`, at most 128 characters, kept as sent, under `alert_id`, else `alert.id`, else `id`; the first present decides, and anything else is refused), and `rule`, `locationId`, `callId` and `timestamp` when the delivery carries them in the shapes known today; `raw` holds the whole payload. Take the alert id, answer 2xx at once, then fetch the alert and its call with a login that is in every alert group:
+**The First Alert webhook receives test requests only.** The alerts that fire are not sent to it, so do not build paging or escalation on it: people learn of an alert in the app and by email. The SDK has a parser for the event, and its payload is not yet fixed: rely on the alert id only. First Alert requests are not signed. `parseFirstAlertEvent` returns a `FirstAlertEvent`: `alertId` (letters, digits, `-` and `_`, at most 128 characters, kept as sent, under `alert_id`, else `alert.id`, else `id`; the first present decides, and anything else is refused), and `rule`, `locationId`, `callId` and `timestamp` when the delivery carries them in the shapes known today; `raw` holds the whole payload. Take the alert id, answer 2xx at once, then fetch the alert and its call with a login that is in every alert group:
 
 ```ts
 const event = parseFirstAlertEvent(await request.text());       // WebhookPayloadError (400): no valid alert id
@@ -357,7 +357,7 @@ if (!(await alertDedup.seen(event))) {                           // a second Ded
 }
 ```
 
-If your receiver was unavailable, read the window you missed once and skip alerts you have already handled. Alerts are dated by their call, so start the window 30 minutes before the receiver went down:
+To read the alerts of a period, skip the ones you have already handled. Alerts are dated by their call, so start the window 30 minutes early:
 
 ```ts
 for await (const a of ic.iterAlerts({ dateFrom: new Date(wentDown.getTime() - 30 * 60_000), dateTo: cameBack })) {
@@ -374,7 +374,7 @@ A customer is one company with one or more **teams** (each a location in the API
 
 - Each team has a connector to the phone system, five groups (Customer Threats, Upset Customers, Low Sentiment Calls, Insights Hub Access, Insights Hub Weekly Reports) and three alerts, each routed to its group: Customer Threat (priority high, sentiment below -20 and its phrases), Upset Customer (medium, below -20 and its phrases) and Low Sentiment (low, below -40).
 - Management has its own connector, which captures the managers' own lines, and the Insights Hub Weekly Reports group for the company-wide reports. It has no alerts.
-- A **Base User** has After Call on their own line at one team. A **Base Manager** has all three products, their own line at Management, every Base User line of the teams they run, and those teams' groups.
+- A **Base User** has After Call on their own line at one team, and First Alert for the alerts assigned to them: they are in no alert group, so they see no others. A **Base Manager** has all three products, their own line at Management, every Base User line of the teams they run, and those teams' groups.
 
 ```ts
 import { Client, ConnectorSpec } from "@intelligence-cloud/sdk";
@@ -418,7 +418,7 @@ Optional settings go in one options object as the last argument; names are the c
 | `addTeam(customer, team, connector, { alerts?, reactivate? })` | A further team with its connector, groups, alerts (copying the first team's phrases and levels unless `alerts` sets them) and Insights Hub | `Team` |
 | `setAlerts(customer, alerts, { team? })` | Phrases and sentiment levels on one team or all; alerts keep their on or off state | rule ids changed |
 | `setConnector(customer, connector, { team? })` | Attaches a phone system to the named team, or the first team and Management; refuses where an active one exists | `Team[]` |
-| `addBaseUser(customer, person, { team, line, invite? })` | After Call, their line on the team's connector, First Alert and Insights Hub lists and the team's managers | `Member` |
+| `addBaseUser(customer, person, { team, line, invite? })` | After Call, First Alert for the alerts assigned to them, their line on the team's connector, First Alert and Insights Hub lists and the team's managers | `Member` |
 | `addBaseManager(customer, person, { teams, line?, companyReports?, invite? })` | All three products on each team and Management, own line at Management, the teams' lines and groups; `companyReports: true` adds the company-wide reports group | `Member` |
 | `addIntegrationUser(customer, person, { invite? })` | A data-reading user across every team: password sign-in to the web app, where it creates its own API key on the API Keys page for your integration; tagged `department: "integration"`, every line | `Member` |
 | `changeLicense(customer, userId, to, { teams?, line? })` | `"base_manager"` or `"base_user"`, moving their own line between the team and Management | `Member` |
@@ -474,7 +474,7 @@ const board = await me.conversations.teamView(myTeam);       // for a manager: c
 | `recordingLink(callId)` | A `RecordingLink` that expires (`null` without a recording); the SDK never downloads the audio | |
 | `callerHistory(number, { limit? = 10 })` | Recent briefs for one caller (last 31 days) | `limit` at most 50 |
 | `openTasks({ due?, team? })` | Open tasks with the id of the call each came from | up to 200 |
-| `alerts({ since?, until?, team?, limit? = 50 })` | `AlertBrief[]` on this person's teams. `status` throws `InvalidRequestError` and `holder` is `null`: the API has no alert status or holder yet | as `calls` |
+| `alerts({ since?, until?, team?, limit? = 50 })` | `AlertBrief[]` on this person's teams. `status` throws `InvalidRequestError` and `holder` is `null`: filter by status or assignee with `client.alerts.listAlerts({ status, assignee })` | as `calls` |
 | `alert(alertId)` | One alert with its call brief (`null` when this login cannot see it) | |
 | `teamView(team, { day?, since?, until? })` | Counts, alerts, open tasks and briefs for one team | as `calls` |
 | `topics({ since?, until?, team? })` | Topic volumes and rising topics (default last 7 days) | needs Insights Hub access |
@@ -504,10 +504,10 @@ await admin.firstAlert.updateAlertRule(locationId, ruleId, { enabled: true });
 
 | Namespace | Methods |
 |---|---|
-| `resellers` | `getResellerBranding` `updateResellerBranding` `getResellerSmtpSettings` `saveResellerSmtpSettings` `deleteResellerSmtpSettings` |
+| `resellers` | `getReseller` `getResellerBranding` `updateResellerBranding` `getResellerSmtpSettings` `saveResellerSmtpSettings` `deleteResellerSmtpSettings` |
 | `companies` | `listCompanies` `iterCompanies` `createCompany` `getCompaniesMfaSummary` `getCompany` `updateCompany` `deactivateCompany` `reactivateCompany` `getCompanyBranding` `updateCompanyBranding` · helpers `addProducts` `removeProducts` `findCompany` `findCompanies` |
 | `sso` | `listCompanyDomains` `claimCompanyDomain` `removeCompanyDomain` `listDomainVerifications` `verifyDomain` `getIdentityProvider` `connectIdentityProvider` `disconnectIdentityProvider` `testIdentityProvider` |
-| `products` | `listProducts` `listCompanyProducts` `listUserProducts` `enableUserProduct` `disableUserProduct` |
+| `products` | `listProducts` `listCompanyProducts` `listUserProducts` `enableUserProduct` `disableUserProduct` `enableCompanyUserProduct` `disableCompanyUserProduct` |
 | `locations` | `listVerticals` `listCompanyLocations` `iterCompanyLocations` `createLocation` `getLocation` `updateLocation` `deactivateLocation` `reactivateLocation` · helpers `addProducts` `removeProducts` `findLocation` |
 | `groups` | `listUserGroups` `iterUserGroups` `createUserGroup` `getUserGroup` `updateUserGroup` `deleteUserGroup` `getUserGroupMembership` `setUserGroupMembership` · helpers `addMembers` `removeMembers` `userGroupIds` `addUserToGroups` `removeUserFromGroups` `findGroup` |
 | `connectors` | `listConnectorTypes` `testConnector` `listLocationConnectors` `iterLocationConnectors` `createConnector` `getConnector` `updateConnector` `deactivateConnector` `reactivateConnector` `listCompanyConnectors` `iterCompanyConnectors` · helpers `waitForStatus` `findConnector` |
@@ -517,7 +517,7 @@ await admin.firstAlert.updateAlertRule(locationId, ruleId, { enabled: true });
 | `afterCallSettings` | `getUserAfterCallSettings` `updateUserAfterCallSettings` |
 | `account` | `getMe` `listVisibleLocations` `iterVisibleLocations` |
 | `calls` | `listCalls` `iterCalls` `getCall` `getCallTranscript` |
-| `alerts` | `listAlerts` `iterAlerts` `getAlertsDashboard` |
+| `alerts` | `listAlerts` `iterAlerts` `getAlertsDashboard` `listAlertHolders` `assignAlert` `listAlertAssignees` `iterAlertAssignees` `changeAlertStatus` `listAlertStatusChanges` `iterAlertStatusChanges` `getAlertStatusChange` `listAlertActivity` `iterAlertActivity` |
 | `tasks` | `listTasks` `iterTasks` |
 | `insights` | `getInsightsDashboard` `listTopicCalls` `iterTopicCalls` |
 | `webhooks` | `listLocationWebhooks` `createLocationWebhook` `getWebhook` `updateWebhook` `deleteWebhook` `listWebhookSigningSecrets` `createWebhookSigningSecret` `getWebhookSigningSecret` `testWebhook` `listWebhookDeliveries` `iterWebhookDeliveries` `getWebhookDelivery` `resendWebhookDelivery` · deprecated `getAfterCallWebhook` `saveAfterCallWebhook` `testAfterCallWebhook` |
@@ -673,10 +673,15 @@ That table is the whole supported surface; anything else on `FakeAPI` starts wit
 
 **Strict mode** (`strict: true`) answers with the API's error shape when a request is not what the published spec defines: an unknown path or method (404); an unknown query parameter, or a query value of the wrong type (whole number, true/false), outside its enum or range, or not in its format (uuid, date-time) (400); a body missing a required top-level field, carrying a top-level field the spec does not define, or with a top-level value of the wrong JSON type, outside its enum or not in its format, including each item of a top-level list (422). Formats are the ones the spec names: a whole number is `-?(0|[1-9][0-9]*)`, a date is `YYYY-MM-DD` and a real calendar day, a date-time has seconds, a `T` and `Z` or `±HH:MM` and a real calendar time, a uuid is all lower case or all upper case with hyphens. The spec lists only `netsapiens` as a connector type, so strict mode refuses any other (`strict: false` lets one through). It does **not** check nested objects, rules that join several fields, or how the platform searches and sorts, and it can only refuse what the spec states. Code that passes against it still needs one run against a test company before release.
 
+## Upgrading from 0.5.0
+
+- `addBaseUser`, `moveUser` and `changeLicense` to `"base_user"` also turn on First Alert, so the person sees the alerts assigned to them. They join no alert group. Base Users set up earlier stay as they are and still count as Base Users; to turn First Alert on for one of them, call `client.products.enableUserProduct(locationId, userId, "first-alert-copilot")`.
+- Someone with After Call and First Alert on, in no alert group, now reads back as `base_user`. 0.5.0 listed them as `other`.
+
 ## Upgrading from 0.4
 
-- Nothing you use today changes. `getAfterCallWebhook`, `setAfterCallWebhook` and `testAfterCallWebhook` (and `webhooks.getAfterCallWebhook`, `saveAfterCallWebhook`, `testAfterCallWebhook`) are deprecated: they keep working until at least 5 April 2027, and each emits a `DeprecationWarning` (`IC_AFTER_CALL_WEBHOOK`) once per process. Once outbound webhooks are on for your platform, move to `client.webhooks.listLocationWebhooks` / `createLocationWebhook` / `updateWebhook` / `testWebhook`; your existing After Call webhook is already listed there, with its signing secret.
-- When signing is on, verify each delivery with `verifyWebhook` and de-duplicate on `webhook-id`.
+- Nothing you use today changes. `getAfterCallWebhook`, `setAfterCallWebhook` and `testAfterCallWebhook` (and `webhooks.getAfterCallWebhook`, `saveAfterCallWebhook`, `testAfterCallWebhook`) are deprecated: they keep working until at least 5 April 2027, and each emits a `DeprecationWarning` (`IC_AFTER_CALL_WEBHOOK`) once per process. Move to `client.webhooks.listLocationWebhooks` / `createLocationWebhook` / `updateWebhook` / `testWebhook`; your existing After Call webhook is already listed there, with its signing secret.
+- Verify each After Call delivery with `verifyWebhook` and de-duplicate on `webhook-id`.
 - New error: `WebhookSignatureError` (`reason`).
 
 ## Upgrading from 0.3
@@ -763,7 +768,7 @@ Measured against `@intelligence-cloud/sdk/testing` with a fresh client (one `GET
 | `createCustomer` (first run, one team) | 34 | 34 |
 | `addTeam` (the 2nd team; the 10th team) | n/a | 23; 23 (241 for all ten teams) |
 | `createCustomer`, re-run | 18 | 18 |
-| `addBaseUser` (customer passed as a company id) | 36 | 90 |
+| `addBaseUser` (customer passed as a company id) | 37 | 91 |
 | `addBaseManager` (on every team, Customer object) | 32 | 158 |
 | `activateAlerts` (Customer object; company id), rules off before the call | 15; 21 | 105; 120 |
 | `setAlerts` (both phrase alerts, Customer object) | 8 | 62 |
@@ -772,7 +777,7 @@ Measured against `@intelligence-cloud/sdk/testing` with a fresh client (one `GET
 | `calls` (one page) | 2 | 2 |
 | `brief` | 3 | 3 |
 
-A helper given a company id reads the whole layout first (for a 1-team customer 9 requests: the company, its locations, and each location's groups, rules and connectors, plus the domains); given a `Customer` object it reads only the location list it checks the object against (1 request), plus the groups and rules of each team whose ids it uses (2 per team), so a stale object cannot send a write to the wrong group or rule (a helper that needs a group the team no longer has stops with `InvalidRequestError` before its first write), and passing the object saves 8 requests on a 1-team customer and 35 on a 10-team one for `syncLines` and `licenseReport`. **Worked total:** setting up a ten-team customer end to end with a `Customer` object (create, nine `addTeam`, both phrase alerts, one manager per team, three Base Users per team, activate) takes **2,497 requests**, about **8.3 minutes** at 5 requests a second (a test pins it). If a team was added or stopped elsewhere the object is refreshed in place (`refreshedAt` says when it was last checked). The counts assume a freshly seeded customer with two Base Users per team and one manager, alert rules off before `activateAlerts`, a connector that settles at its first check, and the customer passed as an object to `addTeam`. **Each further 10 seconds a new connector takes to settle adds one request per connector** (one status check). At 5 a second a 10-team `addBaseManager` takes about 30 seconds; the client's retries absorb short 429 bursts.
+A helper given a company id reads the whole layout first (for a 1-team customer 9 requests: the company, its locations, and each location's groups, rules and connectors, plus the domains); given a `Customer` object it reads only the location list it checks the object against (1 request), plus the groups and rules of each team whose ids it uses (2 per team), so a stale object cannot send a write to the wrong group or rule (a helper that needs a group the team no longer has stops with `InvalidRequestError` before its first write), and passing the object saves 8 requests on a 1-team customer and 35 on a 10-team one for `syncLines` and `licenseReport`. **Worked total:** setting up a ten-team customer end to end with a `Customer` object (create, nine `addTeam`, both phrase alerts, one manager per team, three Base Users per team, activate) takes **2,527 requests**, about **8.4 minutes** at 5 requests a second (a test pins it). If a team was added or stopped elsewhere the object is refreshed in place (`refreshedAt` says when it was last checked). The counts assume a freshly seeded customer with two Base Users per team and one manager, alert rules off before `activateAlerts`, a connector that settles at its first check, and the customer passed as an object to `addTeam`. **Each further 10 seconds a new connector takes to settle adds one request per connector** (one status check). At 5 a second a 10-team `addBaseManager` takes about 30 seconds; the client's retries absorb short 429 bursts.
 
 ## Examples
 
