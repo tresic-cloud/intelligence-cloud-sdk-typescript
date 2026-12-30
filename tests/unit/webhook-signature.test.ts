@@ -1,6 +1,6 @@
-// verifyWebhook: Standard Webhooks signatures (IDB-3486). The vectors in
+// verifyWebhook: Standard Webhooks signatures. The vectors in
 // fixtures/webhook_signature_vectors.json hold the published Standard Webhooks example and the cases of the
-// platform's signing library (backend internal/shared/whsign); their signatures were made with node:crypto,
+// platform's signing library; their signatures were made with node:crypto,
 // not with this SDK. Every entry is asserted; an expected value is never edited to make this pass.
 import { readFileSync } from "node:fs";
 import { createHmac } from "node:crypto";
@@ -90,7 +90,7 @@ describe("verifyWebhook", () => {
     await expect(verifyWebhook(BODY, headers(), SECRET)).rejects.toMatchObject({ reason: "timestamp_too_old" });
   });
 
-  // the backend's whsign.Verify takes digits only: a "+" is no Unix time a sender writes
+  // the platform takes digits only: a "+" is no Unix time a sender writes
   it("refuses a timestamp with a leading '+' as invalid_timestamp, as the platform does", async () => {
     const h = { ...headers(), "webhook-timestamp": `+${TS}` };
     await expect(verifyWebhook(BODY, h, SECRET, { now: NOW })).rejects.toMatchObject({ reason: "invalid_timestamp" });

@@ -1,5 +1,5 @@
-// Outbound webhook routes (IDB-3486): client.webhooks methods for the routes of backend PR #1578 (webhooks,
-// signing secrets, test send) and PR 3b (deliveries, resend), and the After Call routes they replace.
+// Outbound webhook routes: client.webhooks methods for webhooks, signing secrets, test sends,
+// deliveries and resend, and the After Call routes they replace.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { Client, ConflictError, InvalidRequestError, NotFoundError, RateLimitError, ValidationError } from "../../src/index.js";
@@ -461,7 +461,7 @@ describe("the After Call routes are deprecated", () => {
     ]) expect(OPERATIONS, id).toHaveProperty(id);
   });
 
-  // The published spec (docs IDB-3483): reseller admins, customer admins and location admins for their own
+  // The published spec (the docs site's openapi.yaml): reseller admins, customer admins and location admins for their own
   // locations may use every webhook route; frontline and reseller support logins get 403.
   it("the operation table and types carry the published summaries and who may call each route", () => {
     const published: Record<string, string> = {

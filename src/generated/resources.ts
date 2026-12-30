@@ -4,6 +4,8 @@ import type { Core, QueryOf, BodyOf, ResponseOf, ItemOf, Page } from "../core.js
 
 export function makeResellers(c: Core) {
   return {
+    /** Read your reseller account. `GET /resellers/{resellerId}` */
+    getReseller: (resellerId: string): Promise<ResponseOf<"getReseller">> => c.call("getReseller", [resellerId], {  }),
     /** Read reseller branding. `GET /resellers/{resellerId}/branding` */
     getResellerBranding: (resellerId: string): Promise<ResponseOf<"getResellerBranding">> => c.call("getResellerBranding", [resellerId], {  }),
     /** Update reseller branding. `PATCH /resellers/{resellerId}/branding` */
@@ -75,6 +77,10 @@ export function makeProducts(c: Core) {
     listCompanyProducts: (companyId: string): Promise<ResponseOf<"listCompanyProducts">> => c.call("listCompanyProducts", [companyId], {  }),
     /** A user's products. `GET /companies/{companyId}/users/{userId}/products` */
     listUserProducts: (companyId: string, userId: string): Promise<ResponseOf<"listUserProducts">> => c.call("listUserProducts", [companyId, userId], {  }),
+    /** Turn a product on for a user, by company. `POST /companies/{companyId}/users/{userId}/products/{productKey}/enable` */
+    enableCompanyUserProduct: (companyId: string, userId: string, productKey: string): Promise<ResponseOf<"enableCompanyUserProduct">> => c.call("enableCompanyUserProduct", [companyId, userId, productKey], {  }),
+    /** Turn a product off for a user, by company. `POST /companies/{companyId}/users/{userId}/products/{productKey}/disable` */
+    disableCompanyUserProduct: (companyId: string, userId: string, productKey: string): Promise<ResponseOf<"disableCompanyUserProduct">> => c.call("disableCompanyUserProduct", [companyId, userId, productKey], {  }),
     /** Turn a product on for a user. `POST /locations/{locationId}/users/{userId}/products/{productKey}/enable` */
     enableUserProduct: (locationId: string, userId: string, productKey: string): Promise<ResponseOf<"enableUserProduct">> => c.call("enableUserProduct", [locationId, userId, productKey], {  }),
     /** Turn a product off for a user. `POST /locations/{locationId}/users/{userId}/products/{productKey}/disable` */
@@ -273,6 +279,26 @@ export function makeAlerts(c: Core) {
     iterAlerts: (query: Omit<QueryOf<"listAlerts">, "cursor"> & { maxItems?: number } = {}): AsyncGenerator<ItemOf<"listAlerts">> => c.iterate("listAlerts", [], query),
     /** Alert totals. `GET /alerts/dashboard` */
     getAlertsDashboard: (query: QueryOf<"getAlertsDashboard"> = {}): Promise<ResponseOf<"getAlertsDashboard">> => c.call("getAlertsDashboard", [], { query }),
+    /** List who holds alerts. `GET /alerts/assignees` */
+    listAlertHolders: (query: QueryOf<"listAlertHolders"> = {}): Promise<ResponseOf<"listAlertHolders">> => c.call("listAlertHolders", [], { query }),
+    /** Assign an alert. `PATCH /alerts/{alertId}` */
+    assignAlert: (alertId: string, body: BodyOf<"assignAlert">): Promise<ResponseOf<"assignAlert">> => c.call("assignAlert", [alertId], { body }),
+    /** List who an alert can be assigned to. `GET /alerts/{alertId}/assignees`. One page: rows (unwrapped) in `items`. */
+    listAlertAssignees: (alertId: string, query: QueryOf<"listAlertAssignees"> = {}): Promise<Page<ItemOf<"listAlertAssignees">, ResponseOf<"listAlertAssignees">>> => c.page("listAlertAssignees", [alertId], { query }),
+    /** Every row of `GET /alerts/{alertId}/assignees`, following cursors with limit=100. */
+    iterAlertAssignees: (alertId: string, query: Omit<QueryOf<"listAlertAssignees">, "cursor"> & { maxItems?: number } = {}): AsyncGenerator<ItemOf<"listAlertAssignees">> => c.iterate("listAlertAssignees", [alertId], query),
+    /** List an alert's status changes. `GET /alerts/{alertId}/status-changes`. One page: rows (unwrapped) in `items`. */
+    listAlertStatusChanges: (alertId: string, query: QueryOf<"listAlertStatusChanges"> = {}): Promise<Page<ItemOf<"listAlertStatusChanges">, ResponseOf<"listAlertStatusChanges">>> => c.page("listAlertStatusChanges", [alertId], { query }),
+    /** Every row of `GET /alerts/{alertId}/status-changes`, following cursors with limit=100. */
+    iterAlertStatusChanges: (alertId: string, query: Omit<QueryOf<"listAlertStatusChanges">, "cursor"> & { maxItems?: number } = {}): AsyncGenerator<ItemOf<"listAlertStatusChanges">> => c.iterate("listAlertStatusChanges", [alertId], query),
+    /** Change an alert's status. `POST /alerts/{alertId}/status-changes` */
+    changeAlertStatus: (alertId: string, body: BodyOf<"changeAlertStatus">): Promise<ResponseOf<"changeAlertStatus">> => c.call("changeAlertStatus", [alertId], { body }),
+    /** Read a status change. `GET /alerts/{alertId}/status-changes/{changeId}` */
+    getAlertStatusChange: (alertId: string, changeId: string): Promise<ResponseOf<"getAlertStatusChange">> => c.call("getAlertStatusChange", [alertId, changeId], {  }),
+    /** Read an alert's activity. `GET /alerts/{alertId}/activity`. One page: rows (unwrapped) in `items`. */
+    listAlertActivity: (alertId: string, query: QueryOf<"listAlertActivity"> = {}): Promise<Page<ItemOf<"listAlertActivity">, ResponseOf<"listAlertActivity">>> => c.page("listAlertActivity", [alertId], { query }),
+    /** Every row of `GET /alerts/{alertId}/activity`, following cursors with limit=100. */
+    iterAlertActivity: (alertId: string, query: Omit<QueryOf<"listAlertActivity">, "cursor"> & { maxItems?: number } = {}): AsyncGenerator<ItemOf<"listAlertActivity">> => c.iterate("listAlertActivity", [alertId], query),
   };
 }
 

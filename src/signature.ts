@@ -1,6 +1,6 @@
-// Standard Webhooks signature verification for receivers (IDB-3486). No network, no clock of its own beyond
+// Standard Webhooks signature verification for receivers. No network, no clock of its own beyond
 // Date.now, no logging. Web Crypto where the runtime has it (Node 20+, edge runtimes, browsers); node:crypto
-// otherwise. The rule is the platform's signing library (backend internal/shared/whsign):
+// otherwise. The rule is the platform's signing library:
 // https://github.com/standard-webhooks/standard-webhooks/blob/main/spec/standard-webhooks.md
 import { InvalidRequestError, WebhookSignatureError } from "./errors.js";
 
@@ -12,7 +12,7 @@ const HEADER_ID = "webhook-id";
 const HEADER_TIMESTAMP = "webhook-timestamp";
 const HEADER_SIGNATURE = "webhook-signature";
 const BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
-// Digits only, as the platform's whsign.Verify takes them: a leading "+" or "-" (also "-0") is no Unix time a
+// Digits only, as the platform takes them: a leading "+" or "-" (also "-0") is no Unix time a
 // sender writes and is refused as invalid_timestamp.
 const TIMESTAMP_RE = /^\d+$/;
 

@@ -789,7 +789,7 @@ export class FakeAPI {
     const lines = [...this._users.values()]
       .filter((u) => u._locations.includes(lid))
       .flatMap((u) => (this._mappings.get(u.id) ?? []).filter((m) => this._connectors.get(m.connector_id)?.location_id === lid)
-        .filter(() => { const pr = u._products.get(lid) as Set<string> | undefined; return pr !== undefined && pr.size === 1 && pr.has("after-call-copilot"); })
+        .filter(() => { const pr = u._products.get(lid) as Set<string> | undefined; return pr !== undefined && pr.has("after-call-copilot") && !pr.has("insights-hub"); })
         .flatMap((m) => m.monitored_numbers as string[]));
     if (!lines.length) lines.push("2101");
     const expires = new Date(Date.now() + 2 * 3600_000).toISOString().replace(/\.\d+Z$/, "Z");

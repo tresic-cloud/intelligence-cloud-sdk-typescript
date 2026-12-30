@@ -544,11 +544,11 @@ export class Conversations {
 
   /**
    * Alerts on this person's teams, newest first. Default: today; at most 31 days and 200 alerts.
-   * `status` is refused: the API has no alert status filter yet.
+   * `status` is refused: filter by status or assignee with `client.alerts.listAlerts`.
    */
   async alerts(options: { since?: When | null; until?: When | null; team?: TeamSelector | null; status?: string | null; limit?: number } = {}): Promise<AlertBrief[]> {
     if (options?.status !== undefined && options.status !== null) {
-      throw new InvalidRequestError("status: the API has no alert status filter yet");
+      throw new InvalidRequestError("status: not a filter of this helper; use client.alerts.listAlerts({ status })");
     }
     const limit = Conversations.limit(options?.limit ?? 50, MAX_LIMIT);
     const [start, end] = this.window(null, options?.since, options?.until);

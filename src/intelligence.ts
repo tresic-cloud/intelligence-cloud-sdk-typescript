@@ -459,7 +459,9 @@ export class Intelligence {
   }
 
   /**
-   * Set (or, with null, clear) the location's First Alert webhook URL. Read → merge → write: the
+   * Set (or, with null, clear) the location's First Alert webhook URL.
+   * It receives test requests only: the alerts that fire are not sent to it.
+   * Read → merge → write: the
    * configuration PUT would otherwise clear the monitored numbers.
    */
   async setFirstAlertWebhook(locationId: string, url: string | null) {

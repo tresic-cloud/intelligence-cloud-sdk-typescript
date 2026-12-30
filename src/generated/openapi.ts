@@ -12,11 +12,14 @@ export interface paths {
         put?: never;
         /**
          * Sign in
+         * @deprecated
          * @description Exchange the integration user's email and password for an access token and a refresh token.
          *     Limited to 5 per minute per IP.
          *
-         *     Integration users need MFA off. If MFA is on, the response is `{"status": "mfa_required", …}`
-         *     with no tokens; treat it as a configuration error. An address that signs in through the
+         *     Deprecated: retired on 31 March 2027. Not used with an API key.
+         *
+         *     If the user's company requires a sign-in code, the response is `{"status": "mfa_required", …}`
+         *     with no tokens: use the user's own API key instead. An address that signs in through the
          *     company's own identity provider returns 409 `federated_address`: use a password user.
          *
          */
@@ -38,6 +41,7 @@ export interface paths {
         put?: never;
         /**
          * Renew the access token
+         * @deprecated
          * @description Returns a new access token **and a new refresh token**. Store the new refresh token; the old
          *     one is spent. **Sending a spent refresh token again ends the session everywhere**
          *     (401 `renewal_replayed`), so never send the same refresh token twice and never share one
@@ -63,12 +67,39 @@ export interface paths {
         put?: never;
         /**
          * Sign out
+         * @deprecated
          * @description Ends **all** of the user's sessions, not just this one: every refresh token the user holds
          *     stops working. If several jobs share one integration user, a logout in one job signs out
          *     the others. Most integrations never need to call this.
          *
          */
         post: operations["logout"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/resellers/{resellerId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Your reseller id (`reseller_id` from `GET /me`). */
+                resellerId: components["parameters"]["resellerId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Read your reseller account
+         * @description Your own account: its name, contact details, products and counts. `enabled_products` is what you
+         *     can turn on for your customers. The fields are under `data.attributes`. Any other reseller's id
+         *     returns 404.
+         *
+         */
+        get: operations["getReseller"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -167,8 +198,7 @@ export interface paths {
          *     - `primary_admin_contact_email` must be unique across the whole platform (409).
          *     - Not idempotent: a retry after a lost response returns 409. Look the company up with
          *       `GET /resellers/{resellerId}/companies?search=<name>` before retrying.
-         *     - MFA follows your reseller default. To turn it off for an integration user's company,
-         *       `PATCH /companies/{companyId}` with `mfa_enforced: false` after create, then read it back.
+         *     - MFA follows your reseller default.
          *     - `vertical` and `address` are set with PATCH after create.
          *
          */
@@ -228,7 +258,8 @@ export interface paths {
          * @description Every field is optional.
          *     - **`enabled_products` is a full replacement.** Sending two keys turns the third product off.
          *       An empty list is ignored, so you cannot clear all products this way.
-         *     - `mfa_enforced: false` turns MFA off for the company (required for integration users).
+         *     - `mfa_enforced` turns MFA on or off for the company. Not available with an API key: a request
+         *       made with a key that sends it gets 403 `API_KEY_NOT_ALLOWED`. Everything else here is.
          *     - Works on a deactivated company.
          *
          */
@@ -395,8 +426,8 @@ export interface paths {
         put?: never;
         /**
          * Check the TXT record now
-         * @description **A failed check is a 200** with `status: pending` and a `failure_reason`. DNS can take
-         *     minutes, occasionally days, to show the record. Retry later.
+         * @description **A check that finds no record is a 200** with `status: pending` and a `failure_reason`. DNS can take
+         *     minutes, occasionally days, to show the record. Retry later. `status: failed` is final: retrying cannot fix it.
          *
          */
         post: operations["verifyDomain"];
@@ -455,7 +486,9 @@ export interface paths {
         put?: never;
         /**
          * Test the identity provider connection
-         * @description Checks that the provider is reachable and correctly described. 404 when nothing is connected.
+         * @description Checks that the provider is reachable and correctly described. Saves nothing. Answers 200 whatever the checks
+         *     find: a failed check is the answer, not an error. 404 when nothing is connected.
+         *
          */
         post: operations["testIdentityProvider"];
         delete?: never;
@@ -515,11 +548,66 @@ export interface paths {
         };
         /**
          * A user's products
-         * @description A user's products are per user, not per location.
+         * @description A user's products are per user, not per location: each product is on or off for the user at every
+         *     location they are assigned to.
+         *
          */
         get: operations["listUserProducts"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/companies/{companyId}/users/{userId}/products/{productKey}/enable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                companyId: components["parameters"]["companyId"];
+                userId: components["parameters"]["userId"];
+                productKey: components["parameters"]["productKey"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Turn a product on for a user, by company
+         * @description The same switch as the location operation below, for a user of the company whether or not they
+         *     are assigned to a location. Use it for a company admin, who has no location. The product must be
+         *     on for the company (409 if not). Idempotent: repeating returns 200.
+         *
+         */
+        post: operations["enableCompanyUserProduct"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/companies/{companyId}/users/{userId}/products/{productKey}/disable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                companyId: components["parameters"]["companyId"];
+                userId: components["parameters"]["userId"];
+                productKey: components["parameters"]["productKey"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Turn a product off for a user, by company
+         * @description Turns the product off for the user everywhere. Idempotent. After a disable, `enabled_at` and
+         *     `enabled_by` are null.
+         *
+         */
+        post: operations["disableCompanyUserProduct"];
         delete?: never;
         options?: never;
         head?: never;
@@ -541,8 +629,9 @@ export interface paths {
         put?: never;
         /**
          * Turn a product on for a user
-         * @description The product must be on for the company and the location. Idempotent: repeating returns 200.
-         *     The user must be assigned to the location.
+         * @description Turns the product on for the user at every location they are assigned to, not only this one. The
+         *     user must be assigned to this location (404 if not), and the product must be on for the company
+         *     (409 if not). Idempotent: repeating returns 200.
          *
          */
         post: operations["enableUserProduct"];
@@ -567,7 +656,10 @@ export interface paths {
         put?: never;
         /**
          * Turn a product off for a user
-         * @description Idempotent. After a disable, `enabled_at` and `enabled_by` are null.
+         * @description Turns the product off for the user at every location, not only this one. To end someone's access at
+         *     one location, take them off that location instead. Idempotent. After a disable, `enabled_at` and
+         *     `enabled_by` are null.
+         *
          */
         post: operations["disableUserProduct"];
         delete?: never;
@@ -1060,8 +1152,8 @@ export interface paths {
         /**
          * Set monitored numbers and the alert webhook
          * @description **Full replacement.** Send every monitored number and send `webhook_url` every time
-         *     (omit it and it is cleared). `webhook_url` must be HTTPS; it receives each alert at this
-         *     location (see the First Alert webhook). Numbers are the extensions and DIDs at this location,
+         *     (omit it and it is cleared). `webhook_url` must be HTTPS; it receives test requests only,
+         *     not the alerts that fire (see the First Alert webhook). Numbers are the extensions and DIDs at this location,
          *     read from the phone system with your own key; this API cannot list them.
          *     This call does not check whether another location also monitors a number: keep each
          *     extension at exactly one location.
@@ -1089,6 +1181,8 @@ export interface paths {
         /**
          * Test the alert webhook
          * @description Sends a test request to `url` and reports whether your endpoint answered with 2xx.
+         *     A test that succeeds does not mean alerts will arrive: the alerts that fire are not sent.
+         *
          */
         post: operations["testFirstAlertWebhook"];
         delete?: never;
@@ -1302,11 +1396,19 @@ export interface paths {
          * Update a user, role or locations
          * @description Every field is optional.
          *     - **`location_ids` replaces the user's locations.** This is how you assign and move users.
-         *     - Changing `frontline_user` to `customer_admin` drops all location assignments.
+         *     - Changing `frontline_user` to `customer_admin` drops all location assignments, so open tasks need
+         *       `open_task_handoffs` for each location.
          *     - Changing to `frontline_user` needs `location_ids` in the same request (422 otherwise);
          *       redo group membership afterwards.
          *     - The email address cannot be changed.
          *     - Works on a deactivated user.
+         *     - **Removing a location where the user holds open tasks** needs `open_task_handoffs`, one entry per
+         *       location, or the request is refused with 409 `OPEN_TASKS_AT_REMOVED_LOCATIONS` and nothing is
+         *       written. `error.details.locations` lists each location with its `open_task_count`.
+         *       An invalid entry is 422 `INVALID_OPEN_TASK_HANDOFF`; `error.details[0]` names the field.
+         *     - 409 `CONFLICT` means the user's locations or a task changed during the save: read the user again
+         *       and retry.
+         *     - The user's number mappings and group memberships at a removed location are removed shortly after.
          *
          */
         patch: operations["updateCompanyUser"];
@@ -1530,7 +1632,15 @@ export interface paths {
         /**
          * Who is signed in
          * @description Call at startup. Check `role`: conversation-data endpoints return empty lists to admin logins.
-         *     `scopes[]` is the authoritative list of what this login may do.
+         *     `scopes[]` is the authoritative list of what this login may do. Frontline logins hold
+         *     `alerts:assign` (assign alerts, and read an alert's teammates, activity and status changes) and
+         *     `alerts:update_status` (change an alert's status); admin logins hold neither and get 403 from
+         *     those operations. Whether this login may act on one particular alert is in `meta` of
+         *     `GET /alerts/{alertId}/assignees`.
+         *
+         *     A frontline user's signed-in session also lists `api_keys:create`, `api_keys:read` and
+         *     `api_keys:revoke`. They govern managing that user's own keys on the API Keys page of the web
+         *     app only: no operation in this reference uses them, and no API key holds them.
          *
          */
         get: operations["getMe"];
@@ -1573,7 +1683,8 @@ export interface paths {
         };
         /**
          * List calls
-         * @description Every conversation the login can see, newest first. All filters combine with **AND**.
+         * @description Every conversation the login can see, newest first, including the call of each alert
+         *     assigned to the login. All filters combine with **AND**.
          *     Default window: 00:00 UTC seven days ago until now. Page with `cursor` until `has_more` is false.
          *     Admin logins get an empty list.
          *
@@ -1652,11 +1763,10 @@ export interface paths {
          * List alerts
          * @description First Alert hits the login can see, newest first. All filters combine with **AND**.
          *     Default window: 00:00 UTC seven days ago until now.
-         *     Use it for look-ups by number, rule, date and location, not as a feed: alerts as they fire
-         *     arrive on the First Alert webhook. After your receiver was unavailable, read the missed window
-         *     once (`date_from` 30 minutes before it went down, `date_to` when it came back) and
-         *     de-duplicate on `id`.
+         *     Use it for look-ups by number, rule, date and location, not as a feed. A scheduled job may
+         *     read it once a day; start `date_from` 30 minutes before the last read ended and de-duplicate on `id`.
          *     To read one alert, `GET /alerts?search=<alert id>` (lowercase id; no date window needed).
+         *     The list includes the alerts assigned to the login, at any location of its company.
          *     Admin logins get an empty list.
          *
          */
@@ -1679,8 +1789,252 @@ export interface paths {
         /**
          * Alert totals
          * @description Counts for the window. Default window as `/alerts`. Other `/alerts` filters don't apply here.
+         *     Alerts the login sees only because they are assigned to it are not counted.
+         *
          */
         get: operations["getAlertsDashboard"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/alerts/assignees": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List who holds alerts
+         * @description Everyone who holds at least one alert this login can see: the values for the `assignee`
+         *     filter of `GET /alerts`. Names and ids only. Not paged.
+         *
+         */
+        get: operations["listAlertHolders"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/alerts/{alertId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Alert id. Malformed ids return 400. */
+                alertId: components["parameters"]["alertId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Assign an alert
+         * @description Give the alert to a teammate, take it yourself, or clear its assignee.
+         *
+         *     - **Who may assign:** a user of the alert's company who sees the alert through their own
+         *       location or groups. Someone who sees it only because it is assigned to them gets 403.
+         *     - **Who can be assigned:** an active frontline user with First Alert who shares one of your
+         *       locations (not necessarily the alert's), or you. List them with `GET /alerts/{alertId}/assignees`. Anyone else returns
+         *       422 `assignee_not_eligible`, whatever the reason.
+         *     - **Status moves with the assignee.** Assigning a `new` alert makes it `in_progress`;
+         *       clearing an `in_progress` alert makes it `new`. A reassignment keeps the status.
+         *       A `resolved` or `dismissed` alert can't be assigned (422 `alert_closed`), and an
+         *       `escalated` alert can't be cleared (422 `assignee_required`).
+         *     - **Send the assignee you loaded** as `expected_assignee_user_id` (`null` when nobody held
+         *       it). If someone changed it since, you get 409 `assignee_changed` with the current
+         *       assignee: show it, and let the person decide again.
+         *     - The new assignee can open the alert and its call at any location of the company, until
+         *       it is reassigned. They are told in the app and by email ("Alert assigned to you"); the email
+         *       can't be suppressed for writes made through the API.
+         *     - Sending the assignee the alert already has, as both values, returns 200 and changes nothing.
+         *     - **Retrying:** `expected_assignee_user_id` makes the call safe to repeat. If a request timed out
+         *       or returned a 5xx, send it again unchanged: a 409 whose `current_assignee_user` is the
+         *       assignee you sent means the first request went through. If the alert was closed in between,
+         *       the repeat returns 422 `alert_closed` instead: read the alert to see who holds it.
+         *     - An assignment can't carry a note. Someone who sees the alert through their own location or
+         *       groups can hand an escalated alert on to another person here; it stays `escalated`. The
+         *       holder, if they see it only because they hold it, moves it to `in_progress` and escalates it
+         *       instead.
+         *
+         *     Checks run in this order: the body (400), whether you can see the alert (404) and may assign it
+         *     (403), the alert's state and the assignee (422), then whether it changed since you read it (409).
+         *
+         *     400 `invalid_request`: a field missing, a value that is not a UUID or `null`, or any other
+         *     field in the body.
+         *
+         */
+        patch: operations["assignAlert"];
+        trace?: never;
+    };
+    "/alerts/{alertId}/assignees": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Alert id. Malformed ids return 400. */
+                alertId: components["parameters"]["alertId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * List who an alert can be assigned to
+         * @description The teammates this alert can be assigned or escalated to, with name, email and role (the
+         *     email tells two people with one name apart). `meta` says what the login may do with this
+         *     alert: `may_assign`, `may_change_status` and, for a closed alert, `may_reopen`.
+         *
+         *     Open to anyone who sees the alert through their own location or groups, and to the person
+         *     who holds it.
+         *
+         */
+        get: operations["listAlertAssignees"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/alerts/{alertId}/status-changes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Alert id. Malformed ids return 400. */
+                alertId: components["parameters"]["alertId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * List an alert's status changes
+         * @description Every move of the alert's status, newest first, in the shape of an activity event with `type`
+         *     `status_changed`. It includes the moves an assignment makes (`new` to `in_progress` on
+         *     assigning, back to `new` on clearing), which the activity shows as part of the `assigned` or
+         *     `unassigned` event instead. Open to the same people as the activity.
+         *
+         */
+        get: operations["listAlertStatusChanges"];
+        put?: never;
+        /**
+         * Change an alert's status
+         * @description Start work on, escalate, resolve, dismiss or reopen an alert. Returns the change, with its
+         *     address in `Location`, and the alert as it now stands.
+         *
+         *     **Allowed moves:**
+         *     - From `new`: to `in_progress`, `escalated`, `resolved` or `dismissed`.
+         *     - From `in_progress`: to `escalated`, `resolved` or `dismissed`.
+         *     - From `escalated`: to `in_progress`, `resolved` or `dismissed`.
+         *     - From `resolved` or `dismissed` (a reopen): to `in_progress` if the alert has an assignee,
+         *       to `new` if it has none. You send the target; the other one returns 422
+         *       `invalid_transition`.
+         *     - `escalated` to `escalated` is not a move. To pass an escalated alert up again, the holder
+         *       moves it to `in_progress` and escalates it to the next person.
+         *
+         *     **Rules:**
+         *     - **Who may change it:** the person who holds the alert, or, while nobody holds it, anyone who
+         *       sees it through their own location or groups.
+         *     - Moving an alert nobody holds to `in_progress` makes you its assignee. No one is emailed.
+         *     - Escalating needs `assignee_user_id` (without it: 422 `assignee_not_eligible`): a teammate
+         *       other than you, from
+         *       `GET /alerts/{alertId}/assignees`. They become the assignee and are told in the app and by
+         *       email ("Alert escalated to you"); the email can't be suppressed for writes made through the
+         *       API.
+         *     - Dismissing needs `reason`. A reopen needs a `note`, the reason for reopening.
+         *       Any change may carry a `note` (up to 1,000 characters); it appears in the alert's activity.
+         *     - Closing an alert keeps its assignee. Reopening clears `status_reason`. Moving an alert back to `new` is done by clearing the
+         *       assignee (`PATCH /alerts/{alertId}`), not here.
+         *     - **Send the status and assignee you loaded** (`expected_status`,
+         *       `expected_assignee_user_id`). If either changed since, you get 409 `status_changed` with the
+         *       current values and nothing is written.
+         *
+         *     Checks run in this order: the body (400), whether you can see the alert (404), whether it
+         *     changed since you read it (409), whether you may change it (403), then the move (422). A stale
+         *     page always learns the current state first.
+         *
+         *     400 `invalid_request`: `status`, `expected_status` or `expected_assignee_user_id` missing; a
+         *     status that is not one of the five; `reason` with any status but `dismissed`;
+         *     `assignee_user_id` with any status but `escalated`, or not a UUID; a `note` over 1,000
+         *     characters; any other field; a body over 16 KB or not one JSON object. A dismiss `reason`
+         *     outside the four is 422 `reason_required`, not 400.
+         *
+         *     **Retrying:** a status change is not repeated by sending it again: the repeat returns 409
+         *     `status_changed`. After a timeout or a 5xx, read `GET /alerts/{alertId}/status-changes?limit=1`:
+         *     if the newest change is yours (`actor.id` is your `id`) with the status you asked for, the
+         *     first request went through.
+         *
+         */
+        post: operations["changeAlertStatus"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/alerts/{alertId}/status-changes/{changeId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Alert id. Malformed ids return 400. */
+                alertId: components["parameters"]["alertId"];
+                /** @description The `id` returned when the change was made. */
+                changeId: string;
+            };
+            cookie?: never;
+        };
+        /**
+         * Read a status change
+         * @description One status change, at the address `POST /alerts/{alertId}/status-changes` returned.
+         */
+        get: operations["getAlertStatusChange"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/alerts/{alertId}/activity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Alert id. Malformed ids return 400. */
+                alertId: components["parameters"]["alertId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Read an alert's activity
+         * @description Everything that happened to the alert, newest first: assignments, status changes with
+         *     their notes, and, on the last page, the alert firing (`triggered`). Names and ids only.
+         *
+         *     One action is one event. An escalation is one `status_changed` event naming the new and the
+         *     previous assignee; so is starting work on an alert nobody held, which makes you its assignee.
+         *     An assignment that moves the status (assigning a `new` alert, clearing an `in_progress` one) is
+         *     one `assigned` or `unassigned` event; `GET /alerts/{alertId}/status-changes` lists the move
+         *     itself. Alerts that were open when statuses were introduced were settled by the system, with
+         *     `origin: pre_launch` and no actor: those nobody held were dismissed with reason `other`, those
+         *     someone held moved to `in_progress`.
+         *
+         *     Open to anyone who sees the alert through their own location or groups, and to the person
+         *     who holds it.
+         *
+         */
+        get: operations["listAlertActivity"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1767,9 +2121,15 @@ export interface paths {
         /**
          * Read the After Call webhook
          * @deprecated
-         * @description **Deprecated:** use `listLocationWebhooks` and `getWebhook`. While outbound webhooks are on, replies carry `Deprecation: @1799020800`, `Sunset: Mon, 05 Apr 2027 00:00:00 GMT` and a `Link` to the successor; the route is removed no sooner than the Sunset date.
+         * @description **Deprecated** (announced 4 January 2027). Replaced by the webhook operations
+         *     (`/locations/{locationId}/webhooks` and `/webhooks/{webhookId}`). It keeps working, reading and
+         *     changing the same webhook, until it is removed, no sooner than 5 April 2027. Every reply carries
+         *     `Deprecation: @1799020800`, `Sunset: Mon, 05 Apr 2027 00:00:00 GMT` and a `Link` to its
+         *     successor (`rel="successor-version"`): the webhook's own route, or the location's webhooks when
+         *     it has none.
          *
-         *     `{"data": null}` when no webhook is set. Read it with admin credentials. Rotate the address's
+         *     `{"data": null}` when no webhook is set. Read it with admin credentials. Frontline logins get
+         *     403. Rotate the address's
          *     path token every 90 days and
          *     when someone with access to the location leaves.
          *
@@ -1778,7 +2138,12 @@ export interface paths {
         /**
          * Set the After Call webhook
          * @deprecated
-         * @description **Deprecated:** use `createLocationWebhook` and `updateWebhook`. While outbound webhooks are on, replies carry `Deprecation: @1799020800`, `Sunset: Mon, 05 Apr 2027 00:00:00 GMT` and a `Link` to the successor; the route is removed no sooner than the Sunset date.
+         * @description **Deprecated** (announced 4 January 2027). Replaced by the webhook operations
+         *     (`/locations/{locationId}/webhooks` and `/webhooks/{webhookId}`). It keeps working, reading and
+         *     changing the same webhook, until it is removed, no sooner than 5 April 2027. Every reply carries
+         *     `Deprecation: @1799020800`, `Sunset: Mon, 05 Apr 2027 00:00:00 GMT` and a `Link` to its
+         *     successor (`rel="successor-version"`): the webhook's own route, or the location's webhooks when
+         *     it has none.
          *
          *     One HTTPS URL per location. It receives **every call at the location**, whatever users'
          *     number mappings say. `enabled` defaults to `true`. There is no delete: pause with
@@ -1807,10 +2172,16 @@ export interface paths {
         /**
          * Send a test After Call event
          * @deprecated
-         * @description **Deprecated:** use `testWebhook`. While outbound webhooks are on, replies carry `Deprecation: @1799020800`, `Sunset: Mon, 05 Apr 2027 00:00:00 GMT` and a `Link` to the successor; the route is removed no sooner than the Sunset date.
+         * @description **Deprecated** (announced 4 January 2027). Replaced by the webhook operations
+         *     (`/locations/{locationId}/webhooks` and `/webhooks/{webhookId}`). It keeps working, reading and
+         *     changing the same webhook, until it is removed, no sooner than 5 April 2027. Every reply carries
+         *     `Deprecation: @1799020800`, `Sunset: Mon, 05 Apr 2027 00:00:00 GMT` and a `Link` to its
+         *     successor (`rel="successor-version"`): the webhook's own route, or the location's webhooks when
+         *     it has none.
          *
-         *     Sends the test payload (`is_test: true`) to the **saved** URL, even while paused.
-         *     A URL in the request body is ignored.
+         *     Sends the test payload (`is_test: true`) to the **saved** URL, even while paused, signed like
+         *     every delivery. A URL in the request body is ignored. Successor:
+         *     `POST /webhooks/{webhookId}/test-deliveries`.
          *
          */
         post: operations["testAfterCallWebhook"];
@@ -1887,7 +2258,7 @@ export interface paths {
         /**
          * Delete a webhook
          * @description Deletes the webhook. Deliveries still waiting are cancelled and its signing secrets stop
-         *     working at once. Its delivery history is kept. Needs the `calls:write` scope: reseller admins, customer admins, and location admins for their own locations. Frontline and reseller support logins get 403. Audited.
+         *     working at once. From then on the webhook and its delivery log answer 404. Needs the `calls:write` scope: reseller admins, customer admins, and location admins for their own locations. Frontline and reseller support logins get 403. Audited.
          *
          */
         delete: operations["deleteWebhook"];
@@ -1898,7 +2269,8 @@ export interface paths {
          * @description Send only the fields you change; fields you leave out keep their value. The same rules as
          *     create apply to `url` and `events`.
          *
-         *     - A new `url` takes effect for every delivery still waiting, signed with the current secret.
+         *     - A new `url` cancels every delivery still waiting: none is sent to the new address. Resend
+         *       the ones you want from the delivery log.
          *     - `enabled: false`, or removing an event, cancels the deliveries still waiting for it.
          *
          *     Needs the `calls:write` scope: reseller admins, customer admins, and location admins for their own locations. Frontline and reseller support logins get 403. Audited.
@@ -1939,6 +2311,13 @@ export interface paths {
          *     `Location` names it.
          *
          *     At most 5 a webhook an hour (429 `RATE_LIMITED`). Needs the `calls:write` scope: reseller admins, customer admins, and location admins for their own locations. Frontline and reseller support logins get 403. Audited.
+         *
+         *     **Retrying safely.** Send an `Idempotency-Key` (a new UUID per new secret) and reuse it if the
+         *     response is lost. For 24 hours a retry with the same key creates nothing: it returns 409
+         *     `SECRET_ALREADY_CREATED` with the new secret's address in `Location`, and never the value, which
+         *     is shown only once. Read it with `GET` on that address. A retry while the first request is
+         *     still running also gets 409. A create that failed is not remembered, so its retry runs again.
+         *     Without the header, every request makes a new secret.
          *
          */
         post: operations["createWebhookSigningSecret"];
@@ -2126,12 +2505,21 @@ export interface webhooks {
          *     at the location**.
          *
          *     - `POST` with `Content-Type: application/json` and `User-Agent: IntelligenceCloud-ACCWebhook/1.0`.
-         *     - Answer 2xx within 2 seconds; queue the work. Redirects (3xx) count as failures.
-         *     - Don't authenticate on the `User-Agent`: anyone can send it. The path token is the credential.
-         *     - Three attempts in all (backoff 1 s, then 2 s), then the delivery is dropped. There is no replay.
-         *     - Requests are not signed. Use a long, unguessable URL and treat it as a secret.
-         *     - No ordering guarantee. **Expect repeats** (retries, and calls with several legs): upsert on
-         *       `call.id`, and when an id repeats, read the call again and update your record.
+         *     - **Signed** (Standard Webhooks): `webhook-id`, `webhook-timestamp` and `webhook-signature`
+         *       headers. Check the signature against the raw body, reject a `webhook-timestamp` more than
+         *       5 minutes from your clock, and drop a `webhook-id` you have already processed. See
+         *       [Verify webhook signatures](https://docs.intelligence.cloud/webhooks/verify-signatures).
+         *     - Don't authenticate on the `User-Agent`: anyone can send it.
+         *     - Answer 2xx within 2 seconds; queue the work. We wait at most 10 seconds for an answer.
+         *       Redirects (3xx) are not followed and are not retried.
+         *     - Retried on a network failure, 408, 425, 429 or 5xx, with the same `webhook-id` and body
+         *       each time. Other 4xx answers are not retried. A request sent in full that got no answer is
+         *       retried only when the webhook's `receiver_drops_duplicates` is on. Once the delivery log is on for your account,
+         *       retries go on for at least 24 hours, the webhook's delivery log lists every attempt, and a
+         *       delivery can be resent for 30 days. Until then, a failed request is tried 3 times within a
+         *       few seconds.
+         *     - No ordering guarantee. **Expect repeats**: drop a `webhook-id` you have seen, upsert on
+         *       `call.id`, and read the call again for its newest data.
          *     - Treat the event as a notification: read `GET /calls/{call.id}` before you write anything from
          *       it into another system. A 404 means drop it.
          *     - Answer 2xx to any JSON body and ignore event types you don't handle.
@@ -2156,13 +2544,11 @@ export interface webhooks {
         /**
          * First Alert (location webhook)
          * @description Sent to the `webhook_url` in the location's First Alert configuration
-         *     (`PUT /locations/{locationId}/first-alert/config`) when an alert fires at the location.
-         *     Test it with `POST /locations/{locationId}/first-alert/config/test-webhook`.
+         *     (`PUT /locations/{locationId}/first-alert/config`) by
+         *     `POST /locations/{locationId}/first-alert/config/test-webhook` only. The alerts that fire are not sent.
          *
-         *     The payload describes the alert: alert id, rule, location, call and time. Answer 2xx quickly,
-         *     then read the alert with `GET /alerts?search=<alert id>` and the call with `GET /calls/{callId}`.
-         *     De-duplicate on the alert id. If your receiver was unavailable, read the missed window of
-         *     `GET /alerts` once and skip ids you have already handled.
+         *     The payload is not yet fixed. Answer 2xx quickly. To read an alert, use
+         *     `GET /alerts?search=<alert id>`, and its call `GET /calls/{callId}`.
          *
          */
         post: operations["firstAlertEvent"];
@@ -2177,10 +2563,15 @@ export interface components {
     schemas: {
         /**
          * @description Standard error. Branch on the HTTP status, then on `error.code`. Codes include
-         *     `BAD_REQUEST`, `VALIDATION_ERROR`, `CONFLICT`, `NOT_FOUND`, `FORBIDDEN`,
+         *     `OPEN_TASKS_AT_REMOVED_LOCATIONS` (409), `INVALID_OPEN_TASK_HANDOFF` (422),
+         *     `API_KEY_INVALID` (401), `API_KEY_NOT_ALLOWED` (403), `SERVICE_UNAVAILABLE` (503), `BAD_REQUEST`, `VALIDATION_ERROR`, `CONFLICT`, `NOT_FOUND`, `FORBIDDEN`,
          *     `ROLE_NOT_ASSIGNABLE`, `CONNECTOR_NOT_VALID`, `INVALID_EOD_TIME`, `INVALID_TIMEZONE`,
-         *     `INVALID_FREQUENCY`, and lower-case codes on sign-in and single sign-on. Some 422s carry no
-         *     `request_id`. Show your own message to end users.
+         *     `RATE_LIMITED`, `EVENT_NOT_SUPPORTED`, `SIGNING_UNAVAILABLE`,
+         *     `INVALID_FREQUENCY`, and lower-case codes on sign-in, single sign-on and the alert assignment
+         *     and status operations (`invalid_request`, `not_found`, `assignee_not_eligible`,
+         *     `assignee_changed`, `alert_closed`, `assignee_required`, `invalid_transition`,
+         *     `reason_required`, `reopen_reason_required`, `status_changed`; their 403 is `FORBIDDEN`).
+         *     Some 422s carry no `request_id`. Show your own message to end users.
          *
          * @example {
          *       "error": {
@@ -2211,7 +2602,7 @@ export interface components {
             statusCode?: number;
             message?: string;
         };
-        /** @description Used only for a missing Idempotency-Key. */
+        /** @description Used only for a missing Idempotency-Key, and for a retry whose first request with the same key is still running. */
         BareError: {
             error?: string;
         };
@@ -2270,7 +2661,7 @@ export interface components {
             /** @description Present and true when the password must be changed in the app. An integration must stop and alert an operator; a person sets a new password for the integration user in the app, then the secrets manager is updated and the integration signs in again. */
             password_expired?: boolean;
         };
-        /** @description The user has MFA on. No tokens are issued. Integration users need MFA off. */
+        /** @description The user has MFA on. No tokens are issued. Integrations use the user's own API key instead. */
         MfaRequired: {
             /** @constant */
             status: "mfa_required";
@@ -2397,6 +2788,37 @@ export interface components {
                     updated_at?: string;
                 };
             };
+        };
+        ResellerResponse: {
+            data?: {
+                /** @constant */
+                type?: "reseller";
+                attributes?: components["schemas"]["Reseller"];
+            };
+        };
+        Reseller: {
+            /** Format: uuid */
+            id?: string;
+            reseller_name?: string;
+            primary_contact_name?: string;
+            /** Format: email */
+            primary_contact_email?: string;
+            primary_contact_phone?: string;
+            /** @description Absent when not set. The address fields too. */
+            company_website?: string;
+            street?: string;
+            city?: string;
+            state?: string;
+            zipcode?: string;
+            country?: string;
+            enabled_products?: components["schemas"]["ProductKey"][];
+            is_active?: boolean;
+            company_count?: number;
+            user_count?: number;
+            /** Format: date-time */
+            created_at?: string;
+            /** Format: date-time */
+            updated_at?: string;
         };
         Company: {
             /** Format: uuid */
@@ -2529,8 +2951,11 @@ export interface components {
             /** Format: uuid */
             id?: string;
             domain?: string;
-            /** @description `pending` until the TXT record is found, then `verified`. */
-            status?: string;
+            /**
+             * @description `pending` until the TXT record is found, then `verified`. `failed` is final: retrying cannot fix it. `expired` when nobody verified the claim in time.
+             * @enum {string}
+             */
+            status?: "pending" | "verified" | "failed" | "expired";
             verification?: {
                 /** @constant */
                 type?: "TXT";
@@ -2550,7 +2975,11 @@ export interface components {
         DomainVerification: {
             /** Format: date-time */
             checked_at?: string;
-            status?: string;
+            /**
+             * @description `pending`: the record was not found yet, check again later. `failed`: a final failure that retrying cannot fix.
+             * @enum {string}
+             */
+            status?: "verified" | "pending" | "failed";
             failure_reason?: string | null;
         };
         IdentityProviderCreate: {
@@ -2601,11 +3030,22 @@ export interface components {
                 client_id?: string;
                 client_auth_method?: string;
                 supported_client_auth_methods?: string[];
-                secret_held?: boolean;
-                /** @description The reply URL the customer registers with its provider. */
+                /** @description Whether a client secret is held. Null when that could not be checked. The secret itself is never returned. */
+                secret_held?: boolean | null;
+                /** @description Whether people who already sign in with a password can be moved to this provider at their first single sign-on. False when no client secret is held. */
+                conversion_available?: boolean;
+                /** @description The reply URL the customer registers with its provider. **Absent** (not empty) when this environment publishes none: read it only if present. */
                 link_callback_uri?: string;
-                /** @description Steps for the customer's IdP admin. */
-                instructions?: string[];
+                /** @description Steps for the customer's IdP admin, in order. */
+                instructions?: {
+                    /**
+                     * @description Which step this is.
+                     * @enum {string}
+                     */
+                    code?: "release_address" | "register_return_address" | "revoke_by_removing_registration" | "rotate_credential";
+                    /** @description The step as a sentence. */
+                    text?: string;
+                }[];
                 /** Format: date-time */
                 created_at?: string;
             };
@@ -3067,6 +3507,21 @@ export interface components {
             role?: "customer_admin" | "frontline_user";
             /** @description Replaces the user's locations. */
             location_ids?: string[];
+            /** @description What happens to the user's open tasks at each location this request removes. */
+            open_task_handoffs?: {
+                /** Format: uuid */
+                location_id: string;
+                /**
+                 * @description `reassign` gives them to `assignee_user_id`; `keep` leaves them with the user, with access to those calls; `unassign` leaves them with nobody.
+                 * @enum {string}
+                 */
+                action: "reassign" | "keep" | "unassign";
+                /**
+                 * Format: uuid
+                 * @description With `reassign`: an active frontline user assigned to that location.
+                 */
+                assignee_user_id?: string;
+            }[];
         };
         LocationUser: {
             /** Format: uuid */
@@ -3174,6 +3629,12 @@ export interface components {
                 location_ids?: string[] | null;
                 enabled_products?: components["schemas"]["ProductKey"][] | null;
                 mfa_available?: boolean;
+                /** @description Alerts can be assigned (`PATCH /alerts/{alertId}`). True on every account. */
+                alert_assignment_enabled?: boolean;
+                /** @description Alerts carry a status that can be changed (`POST /alerts/{alertId}/status-changes`). True on every account. */
+                alert_status_enabled?: boolean;
+                /** @description Resolved and dismissed alerts can be reopened. True on every account. */
+                alert_reopen_enabled?: boolean;
             };
         };
         /** @enum {string|null} */
@@ -3367,6 +3828,174 @@ export interface components {
             /** @description Names of the rules that fired. */
             keywords?: string[];
             topics?: string[];
+            /** @description The location whose line raised the alert. */
+            location_name?: string | null;
+            /** @description Who holds the alert; `null` when nobody does. */
+            assignee_user?: components["schemas"]["AlertAssignee"] | null;
+            status?: components["schemas"]["AlertStatus"];
+            /** @description Why the alert was dismissed (`false_positive`, `duplicate_alert`, `not_relevant`, `other`); `null` otherwise. */
+            status_reason?: string | null;
+            /**
+             * Format: date-time
+             * @description When the status last changed; `null` if it never has.
+             */
+            status_changed_at?: string | null;
+        };
+        /**
+         * @description `new` nobody has taken it; `in_progress` someone holds it; `escalated` handed up to a teammate; `resolved` and `dismissed` are closed.
+         * @enum {string}
+         */
+        AlertStatus: "new" | "in_progress" | "escalated" | "resolved" | "dismissed";
+        /** @description A person, by id and name. Never an email. */
+        AlertAssignee: {
+            /** Format: uuid */
+            id?: string;
+            display_name?: string;
+        };
+        AlertAssignment: {
+            /**
+             * Format: uuid
+             * @description The new assignee; `null` clears it.
+             */
+            assignee_user_id: string | null;
+            /**
+             * Format: uuid
+             * @description The assignee you loaded; `null` when nobody held it.
+             */
+            expected_assignee_user_id: string | null;
+        };
+        /** @example {
+         *       "error": {
+         *         "code": "assignee_changed",
+         *         "message": "The alert's assignee changed since you loaded it.",
+         *         "request_id": "7b1e2c3d-4f5a-4b6c-8d9e-0f1a2b3c4d5e",
+         *         "current_assignee_user": {
+         *           "id": "0193b6c2-7c45-7d12-a3f9-8e2b6c1d4f56",
+         *           "display_name": "Alex Kim"
+         *         }
+         *       }
+         *     } */
+        AssigneeConflict: {
+            error?: {
+                /** @enum {string} */
+                code?: "assignee_changed";
+                message?: string;
+                request_id?: string;
+                current_assignee_user?: components["schemas"]["AlertAssignee"] | null;
+            };
+        };
+        /** @example {
+         *       "error": {
+         *         "code": "status_changed",
+         *         "message": "This alert's status changed since you loaded it.",
+         *         "request_id": "7b1e2c3d-4f5a-4b6c-8d9e-0f1a2b3c4d5e",
+         *         "current_status": "resolved",
+         *         "current_assignee_user": {
+         *           "id": "0193b6c2-7c45-7d12-a3f9-8e2b6c1d4f56",
+         *           "display_name": "Alex Kim"
+         *         }
+         *       }
+         *     } */
+        StatusConflict: {
+            error?: {
+                /** @enum {string} */
+                code?: "status_changed";
+                message?: string;
+                request_id?: string;
+                current_status?: components["schemas"]["AlertStatus"];
+                current_assignee_user?: components["schemas"]["AlertAssignee"] | null;
+            };
+        };
+        AlertAssigneeCandidateList: {
+            data?: {
+                /** Format: uuid */
+                id?: string;
+                display_name?: string;
+                /** Format: email */
+                email?: string;
+                role?: components["schemas"]["Role"];
+            }[];
+            meta?: {
+                has_more?: boolean;
+                limit?: number;
+                next_cursor?: string | null;
+                /** @description This login may assign the alert. */
+                may_assign?: boolean;
+                /** @description This login may change the alert's status. */
+                may_change_status?: boolean;
+                /** @description The alert is closed and this login may reopen it. */
+                may_reopen?: boolean;
+            };
+        };
+        AlertStatusChangeInput: {
+            status: components["schemas"]["AlertStatus"];
+            expected_status: components["schemas"]["AlertStatus"];
+            /**
+             * Format: uuid
+             * @description The assignee you loaded; `null` when nobody held it.
+             */
+            expected_assignee_user_id: string | null;
+            /**
+             * Format: uuid
+             * @description Only with `escalated`, where it is required: the teammate who takes the alert.
+             */
+            assignee_user_id?: string;
+            /**
+             * @description Only with `dismissed`, where it is required.
+             * @enum {string}
+             */
+            reason?: "false_positive" | "duplicate_alert" | "not_relevant" | "other";
+            /** @description Free text shown in the activity. Required to reopen. */
+            note?: string;
+        };
+        AlertStatusChangeCreated: {
+            data?: {
+                /**
+                 * Format: uuid
+                 * @description The change's id.
+                 */
+                id?: string;
+                alert?: components["schemas"]["Alert"];
+            };
+        };
+        /** @description `id`, `type`, `assignee_user`, `previous_assignee_user`, `actor` and `occurred_at` are always
+         *     present (the three people as `null` when there is none). `status`, `previous_status`, `reason`,
+         *     `note` and `origin` are present only when they have a value: `status` and `previous_status` on
+         *     `status_changed` events, `reason` on a dismissal, `note` when one was given, `origin` on a
+         *     change the system made.
+         *      */
+        AlertActivityEvent: {
+            /** Format: uuid */
+            id: string;
+            /**
+             * @description `triggered` is the alert firing, always the oldest event; its `id` is the alert's id.
+             * @enum {string}
+             */
+            type: "triggered" | "assigned" | "unassigned" | "status_changed";
+            assignee_user: components["schemas"]["AlertAssignee"] | null;
+            previous_assignee_user: components["schemas"]["AlertAssignee"] | null;
+            /** @description Who made the change; `null` for `triggered` and for changes made by the system. */
+            actor: components["schemas"]["AlertAssignee"] | null;
+            status?: components["schemas"]["AlertStatus"];
+            previous_status?: components["schemas"]["AlertStatus"];
+            /**
+             * @description The dismiss reason, on a dismissal.
+             * @enum {string}
+             */
+            reason?: "false_positive" | "duplicate_alert" | "not_relevant" | "other";
+            note?: string;
+            /** @description Set on a change the system made: `pre_launch` for alerts settled when statuses were introduced. */
+            origin?: string;
+            /** Format: date-time */
+            occurred_at: string;
+        };
+        AlertActivityList: {
+            data?: components["schemas"]["AlertActivityEvent"][];
+            meta?: {
+                has_more?: boolean;
+                limit?: number;
+                next_cursor?: string | null;
+            };
         };
         AlertList: {
             data?: {
@@ -3440,78 +4069,6 @@ export interface components {
                 next_cursor?: string | null;
             };
         };
-        AfterCallWebhookResponse: {
-            data?: {
-                /** Format: uuid */
-                id?: string;
-                /** Format: uuid */
-                location_id?: string;
-                webhook_url?: string;
-                enabled?: boolean;
-                /** Format: date-time */
-                created_at?: string;
-                /** Format: date-time */
-                updated_at?: string;
-            } | null;
-        };
-        AfterCallSummaryEvent: {
-            /** @constant */
-            version: "1.0";
-            /** @constant */
-            type: "end_of_call_summary";
-            /** @description `true` only for test sends. */
-            is_test: boolean;
-            /** Format: uuid */
-            location_id: string;
-            /**
-             * Format: date-time
-             * @description When Intelligence Cloud created the conversation record (UTC). Not the call time or the delivery time.
-             */
-            timestamp: string;
-            call: {
-                /**
-                 * Format: uuid
-                 * @description Same id as `GET /calls/{callId}` and an alert's `call_id`. Upsert on it.
-                 */
-                id: string;
-                /** @description Omitted when empty. */
-                caller_name?: string;
-                /** @description Omitted when empty. */
-                caller_number?: string;
-                /** @description Omitted when empty. */
-                callee_name?: string;
-                /** @description Omitted when empty. */
-                callee_number?: string;
-                /** @enum {string} */
-                call_type: "inbound" | "outbound" | "internal" | "missed" | "forwarded" | "unknown";
-                duration_seconds: number;
-                /**
-                 * Format: date
-                 * @description Date only (UTC).
-                 */
-                call_date: string;
-                /** @description Phone system type. Omitted when empty. */
-                platform?: string;
-            };
-            /** @description Omitted when the call has no summary. */
-            summary?: {
-                text?: string;
-                /** @description Usually `positive`, `neutral` or `negative`. */
-                sentiment?: string;
-                /** @description Test sends only. */
-                key_points?: string[];
-                /** @description Test sends only. */
-                action_items?: string[];
-            };
-            location: {
-                /** Format: uuid */
-                id?: string;
-                /** Format: uuid */
-                company_id?: string;
-                /** Format: uuid */
-                connector_id?: string;
-            };
-        };
         /**
          * @description `first_alert_triggered` is refused (422 `EVENT_NOT_SUPPORTED`) until First Alert moves onto this API.
          * @enum {string}
@@ -3535,6 +4092,7 @@ export interface components {
             receiver_drops_duplicates: boolean;
             /** @description Only in the create reply: the first signing secret (`whsec_...`). Treat it as a password. */
             signing_secret?: string;
+            /** @description The current secret's last 4 characters before its closing `=`. Empty when the webhook has no secret yet. */
             signing_secret_last4: string;
             /** Format: date-time */
             created_at: string;
@@ -3552,6 +4110,7 @@ export interface components {
             id: string;
             /** @description The value (`whsec_...`): only when created or viewed. Treat it as a password. */
             signing_secret?: string;
+            /** @description The secret's last 4 characters before its closing `=`. */
             last4: string;
             /** @enum {string} */
             created_via: "webhook_created" | "rotation" | "backfill";
@@ -3651,6 +4210,78 @@ export interface components {
                 status?: "waiting";
             };
         };
+        AfterCallWebhookResponse: {
+            data?: {
+                /** Format: uuid */
+                id?: string;
+                /** Format: uuid */
+                location_id?: string;
+                webhook_url?: string;
+                enabled?: boolean;
+                /** Format: date-time */
+                created_at?: string;
+                /** Format: date-time */
+                updated_at?: string;
+            } | null;
+        };
+        AfterCallSummaryEvent: {
+            /** @constant */
+            version: "1.0";
+            /** @constant */
+            type: "end_of_call_summary";
+            /** @description `true` only for test sends. */
+            is_test: boolean;
+            /** Format: uuid */
+            location_id: string;
+            /**
+             * Format: date-time
+             * @description When Intelligence Cloud created the conversation record (UTC). Not the call time or the delivery time.
+             */
+            timestamp: string;
+            call: {
+                /**
+                 * Format: uuid
+                 * @description Same id as `GET /calls/{callId}` and an alert's `call_id`. Upsert on it.
+                 */
+                id: string;
+                /** @description Omitted when empty. */
+                caller_name?: string;
+                /** @description Omitted when empty. */
+                caller_number?: string;
+                /** @description Omitted when empty. */
+                callee_name?: string;
+                /** @description Omitted when empty. */
+                callee_number?: string;
+                /** @enum {string} */
+                call_type: "inbound" | "outbound" | "internal" | "missed" | "forwarded" | "unknown";
+                duration_seconds: number;
+                /**
+                 * Format: date
+                 * @description Date only (UTC).
+                 */
+                call_date: string;
+                /** @description Phone system type. Omitted when empty. */
+                platform?: string;
+            };
+            /** @description Omitted when the call has no summary. Test sends also carry sample `key_points` and `action_items`; real events never do. */
+            summary?: {
+                text?: string;
+                /** @description Usually `positive`, `neutral` or `negative`. */
+                sentiment?: string;
+                /** @description Test sends only. */
+                key_points?: string[];
+                /** @description Test sends only. */
+                action_items?: string[];
+            };
+            location: {
+                /** Format: uuid */
+                id?: string;
+                /** Format: uuid */
+                company_id?: string;
+                /** Format: uuid */
+                connector_id?: string;
+            };
+        };
     };
     responses: {
         /** @description Malformed request (bad UUID, bad cursor, date without time, limit out of range, missing field). */
@@ -3662,7 +4293,11 @@ export interface components {
                 "application/json": components["schemas"]["Error"];
             };
         };
-        /** @description Token missing, invalid or expired. Refresh or sign in again, then retry once. Rejections before the service use the flat edge shape. */
+        /** @description Credential missing, invalid or expired. With an API key: `API_KEY_INVALID` (the key is
+         *     malformed, expired or revoked, or its user is deactivated), with
+         *     `WWW-Authenticate: Bearer error="invalid_token"`; don't retry, get a new key. With a token:
+         *     refresh or sign in again, then retry once. Rejections before the service use the flat edge shape.
+         *      */
         Unauthorized: {
             headers: {
                 [name: string]: unknown;
@@ -3671,7 +4306,10 @@ export interface components {
                 "application/json": components["schemas"]["Error"] | components["schemas"]["EdgeError"];
             };
         };
-        /** @description This login's role cannot do this (`FORBIDDEN`). */
+        /** @description This login's role cannot do this (`FORBIDDEN`). On the alert assignment and status operations,
+         *     also: this login sees the alert but may not do this to it. `API_KEY_NOT_ALLOWED`: this operation
+         *     or field is not available with an API key.
+         *      */
         Forbidden: {
             headers: {
                 [name: string]: unknown;
@@ -3689,7 +4327,10 @@ export interface components {
                 "application/json": components["schemas"]["Error"];
             };
         };
-        /** @description Conflict (duplicate name or email, already active or inactive). Read the message. */
+        /** @description Conflict (duplicate name or email, already active or inactive). Read the message. On the alert
+         *     assignment and status operations: the alert changed since you read it, with its current state
+         *     in the body.
+         *      */
         Conflict: {
             headers: {
                 [name: string]: unknown;
@@ -3742,6 +4383,14 @@ export interface components {
         domainId: string;
         /** @description Call id. Malformed ids return 400. */
         callId: string;
+        /** @description Alert id. Malformed ids return 400. */
+        alertId: string;
+        webhookId: string;
+        secretId: string;
+        /** @description The delivery id, which is also the `webhook-id` header your receiver saw. */
+        deliveryId: string;
+        /** @description Page size. Out-of-range values return 400. */
+        limitActivity: number;
         productKey: components["schemas"]["ProductKey"];
         /** @description Opaque `next_cursor` from the previous page. URL-encode it (it can contain `+`, `/` and `=`). A malformed cursor returns 400. */
         cursor: string;
@@ -3794,10 +4443,6 @@ export interface components {
         locationIds: string[];
         /** @description Narrow to one company. */
         companyIdFilter: string;
-        webhookId: string;
-        secretId: string;
-        /** @description The delivery id, which is also the `webhook-id` header your receiver saw. */
-        deliveryId: string;
     };
     requestBodies: never;
     headers: never;
@@ -3845,6 +4490,8 @@ export interface operations {
                      *         "scopes": [
                      *           "calls:read",
                      *           "alerts:read",
+                     *           "alerts:assign",
+                     *           "alerts:update_status",
                      *           "insights:read"
                      *         ]
                      *       }
@@ -3938,6 +4585,57 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getReseller: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Your reseller id (`reseller_id` from `GET /me`). */
+                resellerId: components["parameters"]["resellerId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The reseller account. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /** @example {
+                     *       "data": {
+                     *         "type": "reseller",
+                     *         "attributes": {
+                     *           "id": "0193b6b0-1c2d-7a11-8e44-5d0c9b7a6e21",
+                     *           "reseller_name": "Northline Voice",
+                     *           "primary_contact_name": "Morgan Ellis",
+                     *           "primary_contact_email": "morgan.ellis@example.com",
+                     *           "primary_contact_phone": "+13125550100",
+                     *           "country": "US",
+                     *           "enabled_products": [
+                     *             "after-call-copilot",
+                     *             "first-alert-copilot",
+                     *             "insights-hub"
+                     *           ],
+                     *           "is_active": true,
+                     *           "company_count": 12,
+                     *           "user_count": 240,
+                     *           "created_at": "2026-09-01T14:00:00Z",
+                     *           "updated_at": "2026-11-02T15:20:00Z"
+                     *         }
+                     *       }
+                     *     } */
+                    "application/json": components["schemas"]["ResellerResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
             429: components["responses"]["TooManyRequests"];
             503: components["responses"]["ServiceUnavailable"];
         };
@@ -4390,7 +5088,6 @@ export interface operations {
         requestBody: {
             content: {
                 /** @example {
-                 *       "mfa_enforced": false,
                  *       "vertical": "Auto dealership",
                  *       "address": "100 River Rd, Springfield, IL 62701"
                  *     } */
@@ -4805,6 +5502,15 @@ export interface operations {
             };
         };
         responses: {
+            /** @description Already connected with the same details. Nothing changed. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IdentityProviderResponse"];
+                };
+            };
             /** @description Connected. */
             201: {
                 headers: {
@@ -4824,7 +5530,7 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
-            /** @description `already_connected` or `issuer_already_in_use`. */
+            /** @description `already_connected` (connected with different details) or `issuer_already_in_use` (another company uses this issuer). */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -4886,12 +5592,34 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
+                    /** @example {
+                     *       "data": {
+                     *         "reachable": true,
+                     *         "checks": [
+                     *           {
+                     *             "name": "configuration_readable",
+                     *             "outcome": "passed",
+                     *             "detail": "The published configuration was read."
+                     *           },
+                     *           {
+                     *             "name": "issuer_matches",
+                     *             "outcome": "passed",
+                     *             "detail": "The published issuer is the one recorded here."
+                     *           }
+                     *         ]
+                     *       }
+                     *     } */
                     "application/json": {
                         data?: {
+                            /** @description True when every check that applied passed (a skipped check does not count against it). */
                             reachable?: boolean;
+                            /** @description Every check, in the order they ran, including those that passed. */
                             checks?: {
-                                name?: string;
-                                outcome?: string;
+                                /** @enum {string} */
+                                name?: "configuration_readable" | "issuer_matches" | "endpoints_present" | "key_set_readable" | "credential_held";
+                                /** @enum {string} */
+                                outcome?: "passed" | "failed" | "skipped";
+                                /** @description What the check found. */
                                 detail?: string;
                             }[];
                         };
@@ -5020,6 +5748,84 @@ export interface operations {
                     "application/json": components["schemas"]["ProductStateList"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    enableCompanyUserProduct: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                companyId: components["parameters"]["companyId"];
+                userId: components["parameters"]["userId"];
+                productKey: components["parameters"]["productKey"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Product state. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /** @example {
+                     *       "data": {
+                     *         "product_key": "after-call-copilot",
+                     *         "name": "After Call Co-Pilot",
+                     *         "enabled": true,
+                     *         "enabled_at": "2026-11-02T15:20:00Z",
+                     *         "enabled_by": "0193b6c2-41d9-7e0a-9c55-2f7d1e3a9b11"
+                     *       }
+                     *     } */
+                    "application/json": components["schemas"]["ProductStateResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Unprocessable"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    disableCompanyUserProduct: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                companyId: components["parameters"]["companyId"];
+                userId: components["parameters"]["userId"];
+                productKey: components["parameters"]["productKey"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Product state. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /** @example {
+                     *       "data": {
+                     *         "product_key": "after-call-copilot",
+                     *         "name": "After Call Co-Pilot",
+                     *         "enabled": false,
+                     *         "enabled_at": null,
+                     *         "enabled_by": null
+                     *       }
+                     *     } */
+                    "application/json": components["schemas"]["ProductStateResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             429: components["responses"]["TooManyRequests"];
@@ -6951,6 +7757,7 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
             422: components["responses"]["Unprocessable"];
             429: components["responses"]["TooManyRequests"];
             503: components["responses"]["ServiceUnavailable"];
@@ -7435,6 +8242,8 @@ export interface operations {
                      *         "scopes": [
                      *           "calls:read",
                      *           "alerts:read",
+                     *           "alerts:assign",
+                     *           "alerts:update_status",
                      *           "insights:read"
                      *         ],
                      *         "reseller_id": "0193b6c2-41d8-7e0a-9c55-2f7d1e3a9b10",
@@ -7447,7 +8256,10 @@ export interface operations {
                      *           "first-alert-copilot",
                      *           "insights-hub"
                      *         ],
-                     *         "mfa_available": true
+                     *         "mfa_available": true,
+                     *         "alert_assignment_enabled": true,
+                     *         "alert_status_enabled": true,
+                     *         "alert_reopen_enabled": true
                      *       }
                      *     } */
                     "application/json": components["schemas"]["Me"];
@@ -7783,6 +8595,21 @@ export interface operations {
                 sentiment?: components["parameters"]["sentimentBand"];
                 /** @description Matches caller or callee name or number, summary text, or an exact lowercase alert id. Rule names don't match; use `keyword`. */
                 search?: string;
+                /** @description One or more statuses, comma-separated: `new`, `in_progress`, `escalated`, `resolved`,
+                 *     `dismissed`. The open alerts are `new,in_progress,escalated`. The date window still
+                 *     applies (on the call date, default the last seven days): send `date_from` and `date_to`
+                 *     to reach older open alerts. An unknown value returns 422 (`VALIDATION_ERROR`).
+                 *      */
+                status?: components["schemas"]["AlertStatus"][];
+                /**
+                 * @description One user id: the alerts that person holds. Or `unassigned`: the alerts nobody holds.
+                 *     One value per request. Anything else returns 400 (`invalid_request`). Your own id is `id`
+                 *     from `GET /me`; the people who hold alerts are listed by `GET /alerts/assignees`. The date
+                 *     window applies as for `status`.
+                 *
+                 * @example unassigned
+                 */
+                assignee?: string;
                 /** @description One location id or a comma-separated list. A location you can't see matches nothing.
                  *     Malformed ids return 400. Keep lists to about 50 ids (URL length).
                  *      */
@@ -7828,7 +8655,15 @@ export interface operations {
                      *             "keywords": [
                      *               "Upset Customer"
                      *             ],
-                     *             "topics": []
+                     *             "topics": [],
+                     *             "location_name": "Riverbend - Service",
+                     *             "assignee_user": {
+                     *               "id": "0193b6c2-7c45-7d12-a3f9-8e2b6c1d4f56",
+                     *               "display_name": "Alex Kim"
+                     *             },
+                     *             "status": "in_progress",
+                     *             "status_reason": null,
+                     *             "status_changed_at": "2026-11-02T16:58:12Z"
                      *           }
                      *         ]
                      *       },
@@ -7912,6 +8747,629 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             422: components["responses"]["Unprocessable"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    listAlertHolders: {
+        parameters: {
+            query?: {
+                /** @description One location id or a comma-separated list. A location you can't see matches nothing.
+                 *     Malformed ids return 400. Keep lists to about 50 ids (URL length).
+                 *      */
+                location_id?: components["parameters"]["locationIds"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The people who hold alerts. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /** @example {
+                     *       "data": [
+                     *         {
+                     *           "id": "0193b6c2-7c45-7d12-a3f9-8e2b6c1d4f56",
+                     *           "display_name": "Alex Kim"
+                     *         },
+                     *         {
+                     *           "id": "0193b6c2-7c44-7d12-a3f9-8e2b6c1d4f55",
+                     *           "display_name": "Sam Ortiz"
+                     *         }
+                     *       ]
+                     *     } */
+                    "application/json": {
+                        data?: components["schemas"]["AlertAssignee"][];
+                    };
+                };
+            };
+            /** @description `invalid_request`: a malformed id, cursor, limit or body. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description `FORBIDDEN`: an admin login. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    assignAlert: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Alert id. Malformed ids return 400. */
+                alertId: components["parameters"]["alertId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AlertAssignment"];
+            };
+        };
+        responses: {
+            /** @description The alert as it now stands, in the same shape as a `GET /alerts` row. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /** @example {
+                     *       "data": {
+                     *         "id": "0193b6d0-2f3a-7b4c-9d5e-6f7a8b9c0d12",
+                     *         "call_id": "0193b6d0-1e2f-7a3b-8c4d-5e6f7a8b9c01",
+                     *         "call_date": "2026-11-02T16:41:07Z",
+                     *         "caller_timezone": "UTC",
+                     *         "caller_name": "Morgan Diaz",
+                     *         "caller_number": "+15555550142",
+                     *         "callee_name": "Sam Ortiz",
+                     *         "callee_number": "2101",
+                     *         "summary": "The caller's car was promised for Friday and is still not ready.",
+                     *         "sentiment": "negative",
+                     *         "sentiment_score": -46,
+                     *         "sentiment_label": "negative",
+                     *         "keywords": [
+                     *           "Upset Customer"
+                     *         ],
+                     *         "topics": [],
+                     *         "location_name": "Riverbend - Service",
+                     *         "assignee_user": {
+                     *           "id": "0193b6c2-7c45-7d12-a3f9-8e2b6c1d4f56",
+                     *           "display_name": "Alex Kim"
+                     *         },
+                     *         "status": "in_progress",
+                     *         "status_reason": null,
+                     *         "status_changed_at": "2026-11-02T16:58:12Z"
+                     *       }
+                     *     } */
+                    "application/json": {
+                        data?: components["schemas"]["Alert"];
+                    };
+                };
+            };
+            /** @description `invalid_request`: a malformed id, cursor, limit or body. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description `FORBIDDEN`: an admin login, or a login that sees the alert only because it holds the alert
+             *     or one of its call's tasks (it can't hand the alert on: change its status instead).
+             *      */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `not_found`: no such alert, or not one this login can see. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description The assignee changed since you loaded the alert (`assignee_changed`). Nothing was written. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssigneeConflict"];
+                };
+            };
+            /** @description `assignee_not_eligible`, `alert_closed` or `assignee_required`. Nothing was written. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    listAlertAssignees: {
+        parameters: {
+            query?: {
+                /** @description Matches name or email. Up to 100 characters. */
+                search?: string;
+                /** @description Opaque `next_cursor` from the previous page. URL-encode it (it can contain `+`, `/` and `=`). A malformed cursor returns 400. */
+                cursor?: components["parameters"]["cursor"];
+                /** @description Page size. Out-of-range values return 400. */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Alert id. Malformed ids return 400. */
+                alertId: components["parameters"]["alertId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of teammates. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /** @example {
+                     *       "data": [
+                     *         {
+                     *           "id": "0193b6c2-7c45-7d12-a3f9-8e2b6c1d4f56",
+                     *           "display_name": "Alex Kim",
+                     *           "email": "alex.kim@example.com",
+                     *           "role": "frontline_user"
+                     *         }
+                     *       ],
+                     *       "meta": {
+                     *         "has_more": false,
+                     *         "limit": 50,
+                     *         "next_cursor": null,
+                     *         "may_assign": true,
+                     *         "may_change_status": true,
+                     *         "may_reopen": false
+                     *       }
+                     *     } */
+                    "application/json": components["schemas"]["AlertAssigneeCandidateList"];
+                };
+            };
+            /** @description `invalid_request`: a malformed id, cursor, limit or body. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description `FORBIDDEN`: an admin login, or a login that sees the alert only through one of its call's tasks. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `not_found`: no such alert, or not one this login can see. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    listAlertStatusChanges: {
+        parameters: {
+            query?: {
+                /** @description `next_cursor` from the previous page. */
+                cursor?: string;
+                /** @description Page size. Out-of-range values return 400. */
+                limit?: components["parameters"]["limitActivity"];
+            };
+            header?: never;
+            path: {
+                /** @description Alert id. Malformed ids return 400. */
+                alertId: components["parameters"]["alertId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of status changes. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlertActivityList"];
+                };
+            };
+            /** @description `invalid_request`: a malformed id, cursor, limit or body. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description `FORBIDDEN`: an admin login, or a login that sees the alert only through one of its call's tasks. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `not_found`: no such alert, or not one this login can see. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    changeAlertStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Alert id. Malformed ids return 400. */
+                alertId: components["parameters"]["alertId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AlertStatusChangeInput"];
+            };
+        };
+        responses: {
+            /** @description The change was recorded. */
+            201: {
+                headers: {
+                    /** @description The change's address, `/api/v1/alerts/{alertId}/status-changes/{changeId}`. */
+                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /** @example {
+                     *       "data": {
+                     *         "id": "0193b6d9-4c1e-7f20-8a3b-5d6e7f8a9b0c",
+                     *         "alert": {
+                     *           "id": "0193b6d0-2f3a-7b4c-9d5e-6f7a8b9c0d12",
+                     *           "call_id": "0193b6d0-1e2f-7a3b-8c4d-5e6f7a8b9c01",
+                     *           "call_date": "2026-11-02T16:41:07Z",
+                     *           "caller_timezone": "UTC",
+                     *           "caller_name": "Morgan Diaz",
+                     *           "caller_number": "+15555550142",
+                     *           "callee_name": "Sam Ortiz",
+                     *           "callee_number": "2101",
+                     *           "summary": "The caller's car was promised for Friday and is still not ready.",
+                     *           "sentiment": "negative",
+                     *           "sentiment_score": -46,
+                     *           "sentiment_label": "negative",
+                     *           "keywords": [
+                     *             "Upset Customer"
+                     *           ],
+                     *           "topics": [],
+                     *           "location_name": "Riverbend - Service",
+                     *           "assignee_user": {
+                     *             "id": "0193b6c2-7c45-7d12-a3f9-8e2b6c1d4f56",
+                     *             "display_name": "Alex Kim"
+                     *           },
+                     *           "status": "escalated",
+                     *           "status_reason": null,
+                     *           "status_changed_at": "2026-11-02T17:05:40Z"
+                     *         }
+                     *       }
+                     *     } */
+                    "application/json": components["schemas"]["AlertStatusChangeCreated"];
+                };
+            };
+            /** @description `invalid_request`: a malformed id, cursor, limit or body. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description `FORBIDDEN`: an admin login, or a login that may not change this alert's status: someone else
+             *     holds it, or nobody holds it and the login sees it only through a task.
+             *      */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `not_found`: no such alert, or not one this login can see. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description The status or assignee changed since you loaded the alert (`status_changed`). Nothing was written. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StatusConflict"];
+                };
+            };
+            /** @description `invalid_transition` (the move isn't in the table), `reason_required` (a dismissal with
+             *     no reason or an unknown one), `reopen_reason_required` (a reopen with no note),
+             *     `assignee_not_eligible` (an escalation to nobody, to yourself or to someone who can't be
+             *     assigned). Nothing was written.
+             *      */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getAlertStatusChange: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Alert id. Malformed ids return 400. */
+                alertId: components["parameters"]["alertId"];
+                /** @description The `id` returned when the change was made. */
+                changeId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The change. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data?: components["schemas"]["AlertActivityEvent"];
+                    };
+                };
+            };
+            /** @description `invalid_request`: a malformed id, cursor, limit or body. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description `FORBIDDEN`: an admin login, or a login that sees the alert only through one of its call's tasks. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `not_found`: no such alert, or not one this login can see. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    listAlertActivity: {
+        parameters: {
+            query?: {
+                /** @description `next_cursor` from the previous page. */
+                cursor?: string;
+                /** @description Page size. Out-of-range values return 400. */
+                limit?: components["parameters"]["limitActivity"];
+            };
+            header?: never;
+            path: {
+                /** @description Alert id. Malformed ids return 400. */
+                alertId: components["parameters"]["alertId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of events. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /** @example {
+                     *       "data": [
+                     *         {
+                     *           "id": "0193b6e4-7a1b-7c2d-9e3f-4a5b6c7d8e9f",
+                     *           "type": "status_changed",
+                     *           "status": "in_progress",
+                     *           "previous_status": "dismissed",
+                     *           "assignee_user": {
+                     *             "id": "0193b6c2-7c45-7d12-a3f9-8e2b6c1d4f56",
+                     *             "display_name": "Alex Kim"
+                     *           },
+                     *           "previous_assignee_user": {
+                     *             "id": "0193b6c2-7c45-7d12-a3f9-8e2b6c1d4f56",
+                     *             "display_name": "Alex Kim"
+                     *           },
+                     *           "actor": {
+                     *             "id": "0193b6c2-7c45-7d12-a3f9-8e2b6c1d4f56",
+                     *             "display_name": "Alex Kim"
+                     *           },
+                     *           "note": "Dismissed by mistake; the customer is still waiting.",
+                     *           "occurred_at": "2026-11-03T09:12:30Z"
+                     *         },
+                     *         {
+                     *           "id": "0193b6e2-5b6c-7d8e-9f0a-1b2c3d4e5f60",
+                     *           "type": "status_changed",
+                     *           "status": "dismissed",
+                     *           "previous_status": "escalated",
+                     *           "assignee_user": {
+                     *             "id": "0193b6c2-7c45-7d12-a3f9-8e2b6c1d4f56",
+                     *             "display_name": "Alex Kim"
+                     *           },
+                     *           "previous_assignee_user": {
+                     *             "id": "0193b6c2-7c45-7d12-a3f9-8e2b6c1d4f56",
+                     *             "display_name": "Alex Kim"
+                     *           },
+                     *           "actor": {
+                     *             "id": "0193b6c2-7c45-7d12-a3f9-8e2b6c1d4f56",
+                     *             "display_name": "Alex Kim"
+                     *           },
+                     *           "reason": "duplicate_alert",
+                     *           "occurred_at": "2026-11-02T18:20:04Z"
+                     *         },
+                     *         {
+                     *           "id": "0193b6d9-4c1e-7f20-8a3b-5d6e7f8a9b0c",
+                     *           "type": "status_changed",
+                     *           "status": "escalated",
+                     *           "previous_status": "in_progress",
+                     *           "assignee_user": {
+                     *             "id": "0193b6c2-7c45-7d12-a3f9-8e2b6c1d4f56",
+                     *             "display_name": "Alex Kim"
+                     *           },
+                     *           "previous_assignee_user": {
+                     *             "id": "0193b6c2-7c44-7d12-a3f9-8e2b6c1d4f55",
+                     *             "display_name": "Sam Ortiz"
+                     *           },
+                     *           "actor": {
+                     *             "id": "0193b6c2-7c44-7d12-a3f9-8e2b6c1d4f55",
+                     *             "display_name": "Sam Ortiz"
+                     *           },
+                     *           "note": "Customer wants a manager to call back today.",
+                     *           "occurred_at": "2026-11-02T17:05:40Z"
+                     *         },
+                     *         {
+                     *           "id": "0193b6d4-9a0b-7c1d-8e2f-3a4b5c6d7e8f",
+                     *           "type": "assigned",
+                     *           "assignee_user": {
+                     *             "id": "0193b6c2-7c44-7d12-a3f9-8e2b6c1d4f55",
+                     *             "display_name": "Sam Ortiz"
+                     *           },
+                     *           "previous_assignee_user": null,
+                     *           "actor": {
+                     *             "id": "0193b6c2-7c45-7d12-a3f9-8e2b6c1d4f56",
+                     *             "display_name": "Alex Kim"
+                     *           },
+                     *           "occurred_at": "2026-11-02T16:58:12Z"
+                     *         },
+                     *         {
+                     *           "id": "0193b6d0-2f3a-7b4c-9d5e-6f7a8b9c0d12",
+                     *           "type": "triggered",
+                     *           "assignee_user": null,
+                     *           "previous_assignee_user": null,
+                     *           "actor": null,
+                     *           "occurred_at": "2026-11-02T16:41:07Z"
+                     *         }
+                     *       ],
+                     *       "meta": {
+                     *         "has_more": false,
+                     *         "limit": 20,
+                     *         "next_cursor": null
+                     *       }
+                     *     } */
+                    "application/json": components["schemas"]["AlertActivityList"];
+                };
+            };
+            /** @description `invalid_request`: a malformed id, cursor, limit or body. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description `FORBIDDEN`: an admin login, or a login that sees the alert only through one of its call's tasks. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `not_found`: no such alert, or not one this login can see. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
             429: components["responses"]["TooManyRequests"];
             503: components["responses"]["ServiceUnavailable"];
         };
@@ -8172,6 +9630,7 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             429: components["responses"]["TooManyRequests"];
             503: components["responses"]["ServiceUnavailable"];
@@ -8280,6 +9739,26 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
+                    /** @example {
+                     *       "data": [
+                     *         {
+                     *           "id": "0193f2a0-4c1d-7e2f-8a3b-4c5d6e7f8a90",
+                     *           "owner": {
+                     *             "type": "location",
+                     *             "location_id": "0193b6c2-6b29-7a51-b0e4-1c8f3d5e7a02"
+                     *           },
+                     *           "url": "https://hooks.example.com/ic/after-call/9f3c2b7d1e4a6c8f0b2d4e6a8c0e2f4a6b8d0f2e",
+                     *           "events": [
+                     *             "end_of_call_summary"
+                     *           ],
+                     *           "enabled": true,
+                     *           "receiver_drops_duplicates": false,
+                     *           "signing_secret_last4": "Pk9Q",
+                     *           "created_at": "2027-01-04T09:00:00Z",
+                     *           "updated_at": "2027-01-04T09:00:00Z"
+                     *         }
+                     *       ]
+                     *     } */
                     "application/json": components["schemas"]["OutboundWebhookList"];
                 };
             };
@@ -8302,6 +9781,14 @@ export interface operations {
         };
         requestBody: {
             content: {
+                /** @example {
+                 *       "url": "https://hooks.example.com/ic/after-call/9f3c2b7d1e4a6c8f0b2d4e6a8c0e2f4a6b8d0f2e",
+                 *       "events": [
+                 *         "end_of_call_summary"
+                 *       ],
+                 *       "enabled": true,
+                 *       "receiver_drops_duplicates": true
+                 *     } */
                 "application/json": {
                     /**
                      * Format: uri
@@ -8323,9 +9810,30 @@ export interface operations {
             /** @description Created. `Location` names the webhook; `Cache-Control` is `no-store`. */
             201: {
                 headers: {
+                    Location?: string;
+                    "Cache-Control"?: "no-store";
                     [name: string]: unknown;
                 };
                 content: {
+                    /** @example {
+                     *       "data": {
+                     *         "id": "0193f2a0-4c1d-7e2f-8a3b-4c5d6e7f8a90",
+                     *         "owner": {
+                     *           "type": "location",
+                     *           "location_id": "0193b6c2-6b29-7a51-b0e4-1c8f3d5e7a02"
+                     *         },
+                     *         "url": "https://hooks.example.com/ic/after-call/9f3c2b7d1e4a6c8f0b2d4e6a8c0e2f4a6b8d0f2e",
+                     *         "events": [
+                     *           "end_of_call_summary"
+                     *         ],
+                     *         "enabled": true,
+                     *         "receiver_drops_duplicates": true,
+                     *         "signing_secret": "whsec_EXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPk9Q=",
+                     *         "signing_secret_last4": "Pk9Q",
+                     *         "created_at": "2027-01-04T09:00:00Z",
+                     *         "updated_at": "2027-01-04T09:00:00Z"
+                     *       }
+                     *     } */
                     "application/json": components["schemas"]["OutboundWebhookResponse"];
                 };
             };
@@ -8404,6 +9912,9 @@ export interface operations {
         };
         requestBody: {
             content: {
+                /** @example {
+                 *       "receiver_drops_duplicates": true
+                 *     } */
                 "application/json": {
                     /**
                      * Format: uri
@@ -8453,6 +9964,24 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
+                    /** @example {
+                     *       "data": [
+                     *         {
+                     *           "id": "0193f2b1-7a2b-7c3d-8e4f-5a6b7c8d9e01",
+                     *           "last4": "P7Hk",
+                     *           "created_via": "rotation",
+                     *           "created_at": "2027-01-05T09:05:00Z",
+                     *           "expires_at": null
+                     *         },
+                     *         {
+                     *           "id": "0193f2a0-4c1e-7e2f-8a3b-4c5d6e7f8a91",
+                     *           "last4": "Pk9Q",
+                     *           "created_via": "webhook_created",
+                     *           "created_at": "2027-01-04T09:00:00Z",
+                     *           "expires_at": "2027-01-06T09:05:00Z"
+                     *         }
+                     *       ]
+                     *     } */
                     "application/json": components["schemas"]["SigningSecretList"];
                 };
             };
@@ -8467,7 +9996,13 @@ export interface operations {
     createWebhookSigningSecret: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /**
+                 * @description A UUID per new secret. Reuse it when retrying the same create.
+                 * @example 9b2e7c41-3f5a-4d68-a1c0-7e4f2b8d6a13
+                 */
+                "Idempotency-Key"?: string;
+            };
             path: {
                 webhookId: components["parameters"]["webhookId"];
             };
@@ -8478,9 +10013,26 @@ export interface operations {
             /** @description Created. `Cache-Control` is `no-store`. */
             201: {
                 headers: {
+                    Location?: string;
+                    "Cache-Control"?: "no-store";
                     [name: string]: unknown;
                 };
                 content: {
+                    /** @example {
+                     *       "data": {
+                     *         "id": "0193f2b1-7a2b-7c3d-8e4f-5a6b7c8d9e01",
+                     *         "signing_secret": "whsec_EXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMP7Hk=",
+                     *         "last4": "P7Hk",
+                     *         "created_via": "rotation",
+                     *         "created_at": "2027-01-05T09:05:00Z",
+                     *         "expires_at": null,
+                     *         "previous": {
+                     *           "id": "0193f2a0-4c1e-7e2f-8a3b-4c5d6e7f8a91",
+                     *           "last4": "Pk9Q",
+                     *           "expires_at": "2027-01-06T09:05:00Z"
+                     *         }
+                     *       }
+                     *     } */
                     "application/json": components["schemas"]["SigningSecretResponse"];
                 };
             };
@@ -8488,6 +10040,25 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            /** @description A retry with an `Idempotency-Key` already used for a secret: `SECRET_ALREADY_CREATED`, with
+             *     `Location` naming that secret and `Cache-Control: no-store`. Nothing new was created. Or the
+             *     first request with that key is still running (the body is `{"error": "<message>"}`).
+             *      */
+            409: {
+                headers: {
+                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /** @example {
+                     *       "error": {
+                     *         "code": "SECRET_ALREADY_CREATED",
+                     *         "message": "A signing secret was already created for this Idempotency-Key. Its value is shown only once; view it at the address in the Location header."
+                     *       }
+                     *     } */
+                    "application/json": components["schemas"]["Error"] | components["schemas"]["BareError"];
+                };
+            };
             429: components["responses"]["TooManyRequests"];
             503: components["responses"]["ServiceUnavailable"];
         };
@@ -8507,9 +10078,20 @@ export interface operations {
             /** @description The secret. `Cache-Control` is `no-store`. */
             200: {
                 headers: {
+                    "Cache-Control"?: "no-store";
                     [name: string]: unknown;
                 };
                 content: {
+                    /** @example {
+                     *       "data": {
+                     *         "id": "0193f2a0-4c1e-7e2f-8a3b-4c5d6e7f8a91",
+                     *         "signing_secret": "whsec_EXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPk9Q=",
+                     *         "last4": "Pk9Q",
+                     *         "created_via": "backfill",
+                     *         "created_at": "2027-01-04T09:00:00Z",
+                     *         "expires_at": null
+                     *       }
+                     *     } */
                     "application/json": components["schemas"]["SigningSecretResponse"];
                 };
             };
@@ -8538,6 +10120,14 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
+                    /** @example {
+                     *       "data": {
+                     *         "status": "delivered",
+                     *         "http_status": 204,
+                     *         "duration_ms": 182,
+                     *         "error_class": null
+                     *       }
+                     *     } */
                     "application/json": components["schemas"]["TestDeliveryResponse"];
                 };
             };
@@ -8573,6 +10163,29 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
+                    /** @example {
+                     *       "data": [
+                     *         {
+                     *           "id": "0193f2c4-5b6c-7d8e-9f00-112233445566",
+                     *           "webhook_id": "0193f2a0-4c1d-7e2f-8a3b-4c5d6e7f8a90",
+                     *           "event_type": "end_of_call_summary",
+                     *           "subject_id": "0193b6d0-1e2f-7a3b-8c4d-5e6f7a8b9c01",
+                     *           "status": "failed",
+                     *           "attempt_count": 8,
+                     *           "last_attempt_at": "2027-01-05T15:02:11Z",
+                     *           "next_attempt_at": null,
+                     *           "last_http_status": 503,
+                     *           "last_error_class": "http_5xx",
+                     *           "body_cleared": false,
+                     *           "created_at": "2027-01-04T09:00:00Z",
+                     *           "updated_at": "2027-01-05T15:02:11Z"
+                     *         }
+                     *       ],
+                     *       "pagination": {
+                     *         "next_cursor": "eyJjIjoiMjAyNy0wMS0wNFQwOTowMDowMFoifQ",
+                     *         "has_more": true
+                     *       }
+                     *     } */
                     "application/json": components["schemas"]["DeliveryList"];
                 };
             };
@@ -8603,6 +10216,41 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
+                    /** @example {
+                     *       "data": {
+                     *         "id": "0193f2c4-5b6c-7d8e-9f00-112233445566",
+                     *         "webhook_id": "0193f2a0-4c1d-7e2f-8a3b-4c5d6e7f8a90",
+                     *         "event_type": "end_of_call_summary",
+                     *         "subject_id": "0193b6d0-1e2f-7a3b-8c4d-5e6f7a8b9c01",
+                     *         "status": "delivered",
+                     *         "attempt_count": 2,
+                     *         "last_attempt_at": "2027-01-04T09:00:05Z",
+                     *         "next_attempt_at": null,
+                     *         "last_http_status": 200,
+                     *         "last_error_class": null,
+                     *         "body_cleared": false,
+                     *         "created_at": "2027-01-04T09:00:00Z",
+                     *         "updated_at": "2027-01-04T09:00:05Z",
+                     *         "attempts": [
+                     *           {
+                     *             "id": "0193f2c4-6a00-7b00-8c00-000000000001",
+                     *             "attempted_at": "2027-01-04T09:00:01Z",
+                     *             "http_status": 503,
+                     *             "duration_ms": 120,
+                     *             "error_class": "http_5xx",
+                     *             "resent_by": null
+                     *           },
+                     *           {
+                     *             "id": "0193f2c4-6a00-7b00-8c00-000000000002",
+                     *             "attempted_at": "2027-01-04T09:00:05Z",
+                     *             "http_status": 200,
+                     *             "duration_ms": 95,
+                     *             "error_class": null,
+                     *             "resent_by": null
+                     *           }
+                     *         ]
+                     *       }
+                     *     } */
                     "application/json": components["schemas"]["DeliveryDetailResponse"];
                 };
             };
@@ -8630,9 +10278,16 @@ export interface operations {
             /** @description Accepted. The delivery is waiting for its first attempt of the new round. */
             202: {
                 headers: {
+                    Location?: string;
                     [name: string]: unknown;
                 };
                 content: {
+                    /** @example {
+                     *       "data": {
+                     *         "id": "0193f2c4-5b6c-7d8e-9f00-112233445566",
+                     *         "status": "waiting"
+                     *       }
+                     *     } */
                     "application/json": components["schemas"]["DeliveryResendResponse"];
                 };
             };

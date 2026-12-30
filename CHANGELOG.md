@@ -1,10 +1,24 @@
 # Changelog
 
+## 0.5.1 (unreleased)
+
+### What changed for callers
+
+Every published operation has a method again, Base Users get the alerts assigned to them, and the First Alert webhook is described correctly.
+
+- **Base Users have First Alert.** `accounts.addBaseUser`, `accounts.moveUser` and `accounts.changeLicense` to `"base_user"` turn on First Alert beside After Call, so the person sees the alerts assigned to them. They join no alert group, so they see no others. `accounts.addBaseUser` makes one more request. Base Users set up earlier are left as they are.
+- **Fixed: a Base User with First Alert on read back as `other`.** Someone with After Call and First Alert on, in no alert group, is now a `base_user` in `accounts.listMembers` and `accounts.licenseReport`, and `accounts.removeUser` and `accounts.syncLines` treat their line as a Base User's. After Call alone still counts. With First Alert on and in an alert group, without a manager's setup, they are still `other`.
+- **Ten new methods, one for each operation 0.5.0 did not cover:** `client.alerts.listAlertHolders`, `assignAlert`, `listAlertAssignees`, `changeAlertStatus`, `listAlertStatusChanges`, `getAlertStatusChange`, `listAlertActivity` (alert assignment, status and activity, with a frontline user's own key), `client.resellers.getReseller`, `client.products.enableCompanyUserProduct` and `disableCompanyUserProduct`. The alert list takes `status` and `assignee` filters, and `users.updateCompanyUser` accepts `open_task_handoffs`.
+- **Moving someone with open tasks:** the platform refuses to remove a location where the person holds open tasks. `accounts.moveUser` and `accounts.changeLicense` then stop with `AccountError` whose cause is `ConflictError` (`OPEN_TASKS_AT_REMOVED_LOCATIONS`); their documentation says how to finish with `open_task_handoffs`.
+- **Corrected: the First Alert webhook receives test requests only.** The README, examples and comments said it delivers alerts as they fire. It does not; do not build paging or escalation on it. People learn of an alert in the app and by email.
+- **Documentation:** signed webhooks are described as standard for every After Call request, and an administrator creates their API key on the web app's API Keys page.
+- **Testing module:** `seedCalls` gives calls to Base Users with First Alert on. The fake does not serve the alert status and assignment routes (501 `NOT_IMPLEMENTED`).
+
 ## 0.5.0 (2026-12-21)
 
 ### What changed for callers
 
-Outbound webhooks (IDB-2901): signed deliveries, signing secrets, a delivery log and resend. Nothing you use today changes; the new routes answer 404 until outbound webhooks are switched on for your platform.
+Outbound webhooks: signed deliveries, signing secrets, a delivery log and resend. Nothing you use today changes; the new routes answer 404 until outbound webhooks are switched on for your platform.
 
 - **`verifyWebhook(body, headers, secret, { toleranceSeconds, now })`** checks a delivery's Standard Webhooks signature (`webhook-id`, `webhook-timestamp`, `webhook-signature`) with no network call, and resolves to the `webhook-id`: the same on every retry and resend, so de-duplicate on it. Pass the raw body (string, `Uint8Array`/`Buffer` or `ArrayBuffer`) and a `Headers` object or Node's `req.headers`. The secret is `whsec_…` (the prefix is optional), or a list during a switch; a delivery may carry two signatures and either may match. A `webhook-timestamp` that is not plain digits (a leading `+` or `-`, `-0` too) is refused as `invalid_timestamp`, as the platform's own check does. Constant-time comparison; timestamp tolerance 300 seconds by default (`WEBHOOK_TOLERANCE_SECONDS`), below 1 is refused. Uses Web Crypto, so it runs in Node 20+ and edge runtimes. Tested against the published Standard Webhooks vector and the platform's signing-library cases (`tests/unit/fixtures/webhook_signature_vectors.json`).
 - **New `WebhookSignatureError`** (an `IntelligenceCloudError`; answer 401) with `reason`: `missing_headers`, `invalid_timestamp`, `timestamp_too_old`, `timestamp_too_new`, `no_matching_signature`. A secret that is not `whsec_` + base64, a parsed body or bad options throw `InvalidRequestError`. No message contains a secret or a signature.
@@ -13,7 +27,7 @@ Outbound webhooks (IDB-2901): signed deliveries, signing secrets, a delivery log
 - README: "Outbound webhooks: signing secrets and the delivery log", "Verifying a signed delivery", "Upgrading from 0.4". Examples: `examples/node/webhook-receiver.mjs` (a signed receiver on `node:http`) and `examples/node/manage-webhooks.mjs`.
 - `scripts/generate.mjs` writes `@deprecated` (with `x-replaced-by`) on the wrappers of deprecated operations.
 
-A frontline user can now own an API key (IC story IDB-3397). The key acts exactly as that person, conversation data included.
+A frontline user can now own an API key. The key acts exactly as that person, conversation data included.
 
 - **Conversation reads work with a frontline user's own API key.** `new Client({ apiKey })` with a frontline user's key works with `client.conversations` and `client.intelligence` (calls, transcripts, tasks, alerts, Insights); their role check passes. No code change was needed: the role check reads the key's role from `/me`. Admin and reseller keys still get no conversation data (`WrongLoginError`, `FrontlineRequiredError`).
 - **Testing module.** `FakeAPI.client({ apiKey, role: "user", asUser? })` builds a frontline user's key client: it acts as that seeded person, or as a frontline login with no `asUser`, with no sign-in. A key with no role (or role "admin") is still the reseller admin, whatever role the fake was given. New `api.newApiKey()` gives a second login its own key; one key belongs to one login, and giving it to another throws `InvalidRequestError`. A valid key the fake never gave to a login still acts as the reseller admin. Deactivating a seeded person, or their company, revokes their keys for good, as on the platform: 401 `API_KEY_INVALID`, and reactivating does not bring them back. `asUser` without role "user" throws. For tests: `api.client({ apiKey: api.newApiKey(), role: "user", asUser })`.
